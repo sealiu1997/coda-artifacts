@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 项目检查（加入挂点 check）：开发流程每一块审查前、PR 评审前对一个提交跑一遍，没通过就让调用它的运行失败。
+     依次是单测、插件检查、从源码重建编辑器和 board-core 后与提交逐字节一致、测试台默认跑法。每步各自检出这个提交。
+     测试台要本机的 Google Chrome（/Applications 下，或环境变量 CHROME_PATH），所以那一步写 coda:runsOn="darwin"。 -->
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:coda="https://coda.pub/schema/bpmn/1.0"
+  id="check-definitions" targetNamespace="https://coda.pub/workflows/coda-artifacts">
+  <process id="check" name="Coda Artifacts 项目检查" isExecutable="true">
+    <extensionElements>
+      <coda:join hook="check" />
+    </extensionElements>
+    <startEvent id="start" />
+    <sequenceFlow id="to-unit" sourceRef="start" targetRef="unit" />
+    <scriptTask id="unit" name="单元测试" scriptFormat="bash" coda:timeout="15">
+      <script>node --test 'test/*.test.mjs'</script>
+    </scriptTask>
+    <sequenceFlow id="to-plugin" sourceRef="unit" targetRef="plugin" />
+    <scriptTask id="plugin" name="插件检查" scriptFormat="bash" coda:timeout="5">
+      <script>coda plugin check plugin --module</script>
+    </scriptTask>
+    <sequenceFlow id="to-rebuild" sourceRef="plugin" targetRef="rebuild" />
+    <scriptTask id="rebuild" name="从源码重建，产物与提交一致" scriptFormat="bash" coda:timeout="30">
+      <script>set -e
+node scripts/build-editor.mjs
+node scripts/build-board-core.mjs
+changes="$(git status --porcelain)"
+if [ -n "$changes" ]; then
+  echo "重建后的产物和提交里的不一样（先重建再提交）："
+  echo "$changes"
+  git --no-pager diff --stat
+  exit 1
+fi</script>
+    </scriptTask>
+    <sequenceFlow id="to-harness" sourceRef="rebuild" targetRef="harness" />
+    <scriptTask id="harness" name="测试台（默认跑法）" scriptFormat="bash" coda:runsOn="darwin" coda:timeout="20">
+      <script>node scripts/harness.mjs</script>
+    </scriptTask>
+    <sequenceFlow id="to-end" sourceRef="harness" targetRef="end" />
+    <endEvent id="end" />
+  </process>
+</definitions>

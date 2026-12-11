@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Coda Artifacts</title>
+    <script>
+      // 最先运行：收集未捕获的错误、资源加载失败和 CSP 拦截，供诊断面板和测试台读取。
+      window.__codaArtifacts = { errors: [], csp: [], workers: [], shims: [], native: {}, marks: { start: performance.now() } };
+      // 每条错误记下发生时启动走到哪一步（startup.mjs 装上 where）和页面时钟：视图的来源不透明，WebKit 常只给「Script error.」，细节被屏蔽，靠这两样对上。
+      const when = () => ({ step: __codaArtifacts.where?.() ?? '载入启动脚本', at: Math.round(performance.now()) });
+      addEventListener('error', (event) => {
+        // 浏览器在 ResizeObserver 的回调又改了布局时报这一条（没有错误对象，按规范只是下一帧再通知），不是脚本出错；编辑器的批注卡片会触发。
+        if (!event.error && /^ResizeObserver loop/.test(event.message)) return;
+        const target = event.target;
+        const resource = target && target !== window && (target.src || target.href);
+        __codaArtifacts.errors.push(resource
+          ? { kind: 'resource', message: `加载失败：${resource}`, ...when() }
+          : { kind: 'error', message: String(event.error?.stack || event.message), source: event.filename ? `${event.filename}:${event.lineno}` : '', ...when() });
+      }, true);
+      addEventListener('unhandledrejection', (event) => {
+        __codaArtifacts.errors.push({ kind: 'rejection', message: String(event.reason?.stack || event.reason), ...when() });
+      });
+      addEventListener('securitypolicyviolation', (event) => {
+        __codaArtifacts.csp.push({ directive: event.effectiveDirective, blocked: event.blockedURI });
+      });
+    </script>
+    <link rel="stylesheet" href="./host/shell.css" />
+    <script type="module" src="./host/boot.mjs"></script>
+  </head>
+  <body>
+    <header id="ca-shell">
+      <div class="ca-title"><span class="ca-name"></span><span class="ca-path"></span></div>
+      <span class="ca-status"></span>
+      <button class="ca-delivery" type="button" aria-controls="ca-deliveries" hidden></button>
+      <label class="ca-target" hidden><span>发给</span><select aria-label="批注发给哪个会话"></select></label>
+      <button class="ca-more" type="button" aria-label="更多" aria-haspopup="menu">⋯</button>
+      <div class="ca-menu" role="menu" hidden>
+        <button type="button" role="menuitem" data-action="switch" hidden>换一个白板</button>
+        <button type="button" role="menuitem" data-action="diagnostics">平台诊断</button>
+      </div>
+    </header>
+    <section id="ca-deliveries" hidden>
+      <header><strong>送达状态</strong><button type="button" data-action="close" aria-label="关闭">✕</button></header>
+      <p class="ca-deliveries-note">会话闲着时不会自己处理批注：到那个会话里发一句话，它就会读到。</p>
+      <ol class="ca-deliveries-list"></ol>
+    </section>
+    <div id="ca-gone" hidden><span class="ca-gone-text"></span><button type="button" data-action="reopen">重新打开</button><button type="button" data-action="switch">换一个白板</button></div>
+    <div id="ca-reload" hidden><span class="ca-reload-text"></span><button type="button" data-action="reload" hidden>重新载入</button><button type="button" data-action="close-view" hidden>关掉视图</button><button type="button" data-action="dismiss">收起</button></div>
+    <section id="ca-diagnostics" hidden>
+      <header><strong>平台诊断</strong><span class="ca-diag-state"></span><button type="button" data-action="rerun">重新检查</button><button type="button" data-action="transport">传输测试</button><button type="button" data-action="close" aria-label="关闭">✕</button></header>
+      <div class="ca-diag-body">
+        <section class="ca-transport" hidden><div class="ca-transport-head"><strong>传输测试</strong> <span class="ca-transport-state"></span></div><ol class="ca-diag-list ca-transport-list"></ol></section>
+        <ol class="ca-diag-list"></ol>
+      </div>
+      <footer class="ca-diag-saved"></footer>
+    </section>
+    <div id="ca-notice" hidden><span class="ca-notice-text"></span><button type="button" data-action="dismiss" aria-label="关闭">✕</button></div>
+    <section id="ca-entry" hidden>
+      <p class="ca-entry-reason" hidden></p>
+      <p class="ca-entry-hint"></p>
+      <ul class="ca-entry-list"></ul>
+      <button type="button" class="ca-entry-sample" hidden>新建示例白板</button>
+      <div class="ca-entry-open">
+        <input class="ca-entry-path" type="text" placeholder="按路径打开：相对工作目录，或绝对路径" aria-label="白板路径" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+        <button type="button" class="ca-entry-go">打开</button>
+      </div>
+      <p class="ca-entry-error"></p>
+    </section>
+    <div id="root"></div>
+  </body>
+</html>

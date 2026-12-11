@@ -1,0 +1,23 @@
+// 已修改（Coda Artifacts）：去掉 local-provider.ts、broker.ts（OA 自己装运行时时的本地类型服务和外壳中转，Coda 预先装好 window.openartifacts，走不到）。见 vendor/open-artifacts/CHANGES.md。
+/**
+ * `@openartifactsai/runtime`: the `window.openartifacts` page runtime.
+ *
+ * - `capabilities.ts`: the capability contracts (types and errors).
+ * - `client.ts`: installs `window.openartifacts` over a provider.
+ * - `local-provider.ts`: the provider backed by the local type server.
+ * - `broker.ts`: the provider that brokers calls through the Shell (and `createPageProvider`).
+ * - `http-api.ts`: the HTTP contract shared with `@openartifactsai/type-server`.
+ * - `sheet-api.ts`: the `sheet` capability's own routes and frames.
+ * - `doc-api.ts`: the Docs type's HTTP contract (the `doc` capability).
+ * - `shell.ts`: the page side of the Open Artifacts Shell protocol.
+ * - `untrusted.ts`: fencing untrusted text before it reaches a model.
+ * - `sample.ts`: the `sample` capability (asking the person's model) and its transports.
+ */
+export * from './capabilities.ts';
+export * from './client.ts';
+export * from './http-api.ts';
+export * from './sheet-api.ts';
+export * from './doc-api.ts';
+export * from './shell.ts';
+export * from './untrusted.ts';
+export * from './sample.ts';

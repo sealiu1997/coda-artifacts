@@ -1,0 +1,60 @@
+// 技能 board（plugin/skills/board/SKILL.md）里给 agent 的元素模板：逐个过 OA 的 normalizeElement，要原样收下（规整前后一样）；
+// SKILL 和发给会话的知会里提到的工具名都是清单生成的会话工具。
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { askText, deliveryText } from '../plugin/lib/comments.mjs';
+import { normalizeElement } from '../plugin/lib/oa/board-core.mjs';
+
+const SKILL = new URL('../plugin/skills/board/SKILL.md', import.meta.url);
+
+test('SKILL 的元素模板（note、shape、text、arrow、container 各一份）都是 OA 规整后原样不变的写法', async () => {
+  const text = await readFile(SKILL, 'utf8');
+  const section = text.slice(text.indexOf('## 常用元素的模板'), text.indexOf('\n## ', text.indexOf('## 常用元素的模板') + 1));
+  const templates = [...section.matchAll(/```json\n([\s\S]*?)\n```/g)].map(([, json]) => JSON.parse(json));
+  assert.deepEqual(templates.map((data) => data.type), ['note', 'shape', 'text', 'arrow', 'container']);
+  for (const data of templates) {
+    assert.equal('id' in data, false, `${data.type}：data 不带 id`);
+    assert.deepEqual(normalizeElement({ ...data, id: 'n1' }), { ...data, id: 'n1' }, `${data.type} 规整后变了`);
+  }
+});
+
+// 会话里的工具名：清单里 sessions 组的操作和流，按平台的规则 <命名空间>_<协议短名>_<操作或流名> 生成（[A-Za-z0-9_-] 以外换成 _）。
+const MANIFEST = new URL('../plugin/package.json', import.meta.url);
+async function sessionTools() {
+  const { contributes } = JSON.parse(await readFile(MANIFEST, 'utf8'));
+  const names = new Set();
+  for (const protocol of contributes.protocols) {
+    const [namespace, rest] = protocol.name.split('/');
+    const prefix = `${namespace}_${rest.slice(0, rest.indexOf('@'))}`.replace(/[^A-Za-z0-9_-]/g, '_');
+    for (const group of Object.values(protocol.permissions ?? {})) {
+      if (!group.sessions) continue;
+      for (const name of [...(group.operations ?? []), ...(group.streams ?? [])]) names.add(`${prefix}_${name}`.replace(/[^A-Za-z0-9_-]/g, '_'));
+    }
+  }
+  return names;
+}
+// 以 _ 结尾的是通配的写法（如 coda-artifacts_board_*），不算工具名。
+const mentioned = (text) => new Set([...text.matchAll(/coda-artifacts_[A-Za-z0-9_-]+/g)].map(([name]) => name).filter((name) => !name.endsWith('_')));
+
+test('SKILL 和发给会话的知会里提到的工具名都在清单里；会话的每个工具 SKILL 都讲到；工具名不超过 53 个字符', async () => {
+  const tools = await sessionTools();
+  assert.ok(tools.size >= 11);
+  const { contributes } = JSON.parse(await readFile(MANIFEST, 'utf8'));
+  for (const { name } of contributes.protocols) {
+    const prefix = `${name.split('/')[0]}_${name.slice(name.indexOf('/') + 1, name.indexOf('@'))}_`;
+    assert.ok([...tools].some((tool) => tool.startsWith(prefix)), `协议 ${name} 没有给会话的工具`);
+  }
+  for (const name of tools) assert.ok(name.length <= 53, `${name} 超过 53 个字符`);
+  const skill = await readFile(SKILL, 'utf8');
+  for (const name of mentioned(skill)) assert.ok(tools.has(name), `SKILL 提到的 ${name} 不是会话的工具`);
+  for (const name of tools) assert.ok(mentioned(skill).has(name), `SKILL 没讲到 ${name}`);
+  const thread = { id: 't-1', anchor: '', label: 'Whole board', location: {}, messages: [{ author: { kind: 'person' }, text: 'x'.repeat(5000) }] };
+  const texts = [deliveryText({ path: 'a.board.json', thread, elements: new Map() }), askText({ path: 'a.board.json', request: { text: '做点什么' } })];
+  for (const text of texts) {
+    assert.ok(mentioned(text).size > 0);
+    for (const name of mentioned(text)) assert.ok(tools.has(name), `知会里的 ${name} 不是会话的工具`);
+  }
+  // SKILL 里的知会示例：最后两行（回复用哪个工具、怎么改白板）和真的知会逐字一样。
+  for (const line of texts[0].split('\n').slice(-2)) assert.ok(skill.includes(`\n${line}\n`), `SKILL 的知会示例里没有这一行：${line}`);
+});

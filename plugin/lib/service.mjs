@@ -1,0 +1,179 @@
+// 缓冲层的流式服务（coda.serve 的 files 服务，视图里是 coda-view://service/files/…），路由、事件和错误码见 docs/module-api.md：
+//   POST /open                    { session, path } → 登记信息
+//   GET  /files/<编号>/snapshot    当前快照
+//   POST /files/<编号>/write       { writes, session?, origin?, writeId? } → 回执（操作者记为 person；writeId 重复时交回原来的回执）
+//   GET  /files/<编号>/events?since=<序号>&epoch=<纪元>   事件流，按行输出 JSON：不带快照，先发 ping，续不上发 reset
+//   GET  /files/<编号>/comments    { rev, threads }：批注线程
+//   POST /files/<编号>/comments/<动作>   人的批注操作（create、reply、edit、react、resolve、move、remove、send），见 COMMENT_ACTIONS
+//   POST /files/<编号>/ask         { session, to?, request } → {}：把白板上的「问 agent」发给会话 to（不给就是 session）
+//   GET  /files/<编号>/deliveries  { threads, ask }：每个线程最近一次投递和最近一次「问 agent」（外壳的送达状态）
+//   POST /files/<编号>/history     { session, scope } → { current, versions }：版本列表（新的在前），scope 为 session 时只列这个会话的；current 是记录里最新的版本号
+//   GET  /files/<编号>/history/<版本>     { version, documents, hashes }：那一版的整块白板和每个文档的哈希
+//   POST /files/<编号>/history/diff       { version, path } → { path, op, before, after }：列表上包含这一版的那一条之前、这一版之后
+//   POST /files/<编号>/history/restore    { session, version, paths? } → { version, changed }：恢复，记为 person
+import { documentHash } from './buffer.mjs';
+import { BufferError, ERRORS } from './errors.mjs';
+import { readMeta } from './files.mjs';
+import { checkVersion, groupOf, groupVersions, readHistory, stateAt } from './history.mjs';
+
+export const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+
+export function failure(error) {
+  if (!(error instanceof BufferError)) return json({ error: { code: 'internal', message: String(error?.message ?? error) } }, 500);
+  const { code, message, paths } = error;
+  // HTTP 状态取错误码表（errors.mjs 的 ERRORS）；表里没有、或不经服务回答的码（http 为 null）答 500。
+  return json({ error: { code, message, ...(paths ? { paths } : {}) } }, ERRORS[code]?.http ?? 500);
+}
+
+export async function readBody(request) {
+  try {
+    const value = await request.json();
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value;
+  } catch {
+    // 落到下面
+  }
+  throw new BufferError('invalid', '请求体应为 JSON 对象');
+}
+
+/**
+ * 冲刷块的调度：一轮写出之后另排一个 setTimeout(0) 写 `ping()`，同一轮里多次 schedule 只排一个。
+ * 事件流（events）和传输测试的 b 项（transport.mjs）用同一个。stop() 撤掉排着的。
+ */
+export function flushScheduler(ping) {
+  let timer = null;
+  return {
+    schedule() {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        ping();
+      });
+    },
+    stop() {
+      clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+function events(buffer, id, url, signal) {
+  const since = url.searchParams.has('since') ? Number(url.searchParams.get('since')) : undefined;
+  const epoch = url.searchParams.get('epoch') ?? undefined;
+  const encoder = new TextEncoder();
+  let disconnect = () => {};
+  let abort;
+  let flush = null; // 冲刷块的调度（flushScheduler）
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    flush?.stop();
+    disconnect();
+    signal.removeEventListener('abort', abort);
+  };
+  const stream = new ReadableStream({
+    async start(controller) {
+      const write = (event) => controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+      flush = flushScheduler(() => write({ type: 'ping' }));
+      // 冲刷块：每一轮写出的非 ping 事件后补一个 ping；ping（心跳、冲刷块）之后不补。断开、取消、结束后（stop）不再写。
+      // Mac 上流里一次大的写出，末尾一段要等这条流后面另有一次写出才交给页面（docs/coda-issues/7-mac-stream-large-write-tail-held.md）：
+      // 冲刷块就是这「另一次写出」，让大的实时改动不必等心跳。真机上它时灵时不灵，没起作用时靠心跳（buffer.mjs 的 heartbeatMs，10 秒）放出。
+      const client = {
+        send: (event) => {
+          if (stopped) return;
+          write(event);
+          if (event.type !== 'ping') flush.schedule();
+        },
+        end: () => {
+          if (!stopped) controller.close();
+          stop();
+        },
+      };
+      // 调用方断开：取消订阅，以出错终止响应体。
+      abort = () => {
+        stop();
+        controller.error(signal.reason);
+      };
+      if (signal.aborted) return controller.error(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      disconnect = await buffer.connect(id, { since, epoch }, client);
+      if (stopped) disconnect(); // 连接期间已取消、断开或结束：订阅没人再解除，这里解除
+    },
+    cancel: stop,
+  });
+  return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
+// 人（视图）的批注操作：请求体 → 批注接口（comments.mjs）的调用。回答 { thread }（remove 为 { thread: null }）。
+const COMMENT_ACTIONS = {
+  create: (comments, id, body) => comments.create(id, body),
+  reply: (comments, id, { thread, text, to }) => comments.reply(id, thread, text, { to }),
+  edit: (comments, id, { thread, message, text, to }) => comments.edit(id, thread, message, text, { to }),
+  react: (comments, id, { thread, message, emoji, on }) => comments.react(id, thread, message, emoji, on === true),
+  resolve: (comments, id, { thread, resolved }) => comments.setResolved(id, thread, resolved === true),
+  move: (comments, id, { thread, anchor, location, from }) => comments.move(id, thread, anchor, location, from),
+  remove: (comments, id, { thread, message }) => comments.remove(id, thread, message),
+  send: (comments, id, { thread, session, to }) => comments.send(id, thread, { session, to }),
+};
+
+// 视图的版本路由（rest 是 history 之后的部分）。`state`：插件状态目录。
+async function history(buffer, state, id, request, rest) {
+  if (request.method === 'POST' && rest.length === 1 && rest[0] === 'restore') {
+    const { session = null, version, paths } = await readBody(request);
+    return buffer.restore(id, { version, paths, actor: 'person', session });
+  }
+  await readMeta(state, id); // 核对编号
+  const log = await readHistory(state, id);
+  if (request.method === 'POST' && rest.length === 0) {
+    const { session = null, scope = 'all' } = await readBody(request);
+    return { current: log.head, versions: groupVersions(log).filter((group) => scope !== 'session' || group.session === session) };
+  }
+  if (request.method === 'GET' && rest.length === 1 && /^\d+$/.test(rest[0])) {
+    const version = Number(rest[0]);
+    checkVersion(log, version);
+    const documents = await stateAt(state, id, version, log);
+    return { version, documents: Object.fromEntries(documents), hashes: Object.fromEntries([...documents].map(([path, data]) => [path, documentHash(data)])) };
+  }
+  if (request.method === 'POST' && rest.length === 1 && rest[0] === 'diff') {
+    const { version, path } = await readBody(request);
+    checkVersion(log, version);
+    const from = groupOf(log, version)?.from ?? version;
+    const before = (await stateAt(state, id, from - 1, log)).get(path) ?? null;
+    const after = (await stateAt(state, id, version, log)).get(path) ?? null;
+    return { path, op: before === null ? 'added' : after === null ? 'deleted' : 'edited', before, after };
+  }
+  throw new BufferError('not_found', '没有这个地址');
+}
+
+export function filesHandler(buffer, comments, state) {
+  return async (request, { signal }) => {
+    const url = new URL(request.url);
+    const [, files, id, action, ...rest] = url.pathname.split('/');
+    try {
+      if (request.method === 'POST' && url.pathname === '/open') return json(await buffer.open(await readBody(request)));
+      if (files === 'files' && action === 'comments' && rest.length === 1 && request.method === 'POST' && Object.hasOwn(COMMENT_ACTIONS, rest[0])) {
+        return json({ thread: await COMMENT_ACTIONS[rest[0]](comments, id, await readBody(request)) });
+      }
+      if (files === 'files' && action === 'history') return json(await history(buffer, state, id, request, rest));
+      if (files === 'files' && rest.length === 0) {
+        if (request.method === 'GET' && action === 'snapshot') return json(await buffer.snapshot(id));
+        if (request.method === 'POST' && action === 'write') {
+          const { writes, session = null, origin = null, writeId = null } = await readBody(request);
+          return json(await buffer.write(id, writes, { actor: 'person', session, origin, writeId }));
+        }
+        if (request.method === 'GET' && action === 'comments') return json(await comments.list(id));
+        if (request.method === 'GET' && action === 'deliveries') return json(await comments.deliveries(id));
+        if (request.method === 'POST' && action === 'ask') {
+          await comments.ask(id, await readBody(request));
+          return json({});
+        }
+        if (request.method === 'GET' && action === 'events') {
+          await buffer.snapshot(id); // 先载入：文件读不了时回答错误，而不是开一条空的流
+          return events(buffer, id, url, signal);
+        }
+      }
+      throw new BufferError('not_found', '没有这个地址');
+    } catch (error) {
+      return failure(error);
+    }
+  };
+}

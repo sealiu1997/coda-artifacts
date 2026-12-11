@@ -1,0 +1,20 @@
+// 已修改（Coda Artifacts）：去掉 collab/PresenceViews.tsx（别人的光标、选中框和头像，多人协作界面已裁掉）。见 vendor/open-artifacts/CHANGES.md。
+/**
+ * `@openartifactsai/editor-kit/react`: the views editors share. Every one is
+ * driven by a controller from the pure entry (`@openartifactsai/editor-kit`)
+ * plus props for what differs per editor. Include
+ * `@openartifactsai/editor-kit/styles.css` so Tailwind sees their classes.
+ */
+export * from './collab/CommentViews.tsx';
+export * from './collab/CommentList.tsx';
+export { CommentsLayer, InLayer } from './collab/cds/layer.tsx';
+export * from './collab/HistoryViews.tsx';
+export * from './Announcer.tsx';
+export * from './chrome.tsx';
+export { FoldDivider, FoldGroup, FoldToolbar, useFolded, type FoldBand, type FoldGroupProps, type FoldToolbarProps } from './FoldToolbar.tsx';
+export { menuFit } from './menu-fit.ts';
+export * from './FindBar.tsx';
+export * from './PanelEdge.tsx';
+export { useWheelZooms, WheelZoomMenuItem } from './WheelZoomItem.tsx';
+/** Key labels for the chrome's shortcut chips (also in the pure entry). */
+export { ALT, MOD, SHIFT } from './keys.ts';

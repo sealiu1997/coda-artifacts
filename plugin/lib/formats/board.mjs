@@ -1,0 +1,172 @@
+// 白板（.board.json）的格式适配器：缓冲层只经这里的接口处理格式（接口见 formats/index.mjs），不认识白板的字段。
+// 文件与 db 文档的互转在 board-format.mjs（用 OA 的 board-core）；这里另管路径、校验、限额、合并和规整。
+import { isDeepStrictEqual } from 'node:util';
+import { boardText, parseBoardText } from '../board-format.mjs';
+import { ELEMENT_ID_PATTERN, MAX_BOARD_ELEMENTS, isBoxElement, normalizeElement } from '../oa/board-core.mjs';
+
+const META = 'board/meta';
+const ELEMENTS = 'elements/';
+const MEMORY_PATH = /^board\/(?:meta|inks|timer|claim-[A-Za-z0-9_.~:@+-]+)$/;
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const elementId = (path) => (path.startsWith(ELEMENTS) ? path.slice(ELEMENTS.length) : null);
+const isMeta = (meta) => isObject(meta) && Array.isArray(meta.order);
+const arrowEnds = (element) => [element.from, element.to].filter((end) => typeof end === 'string');
+
+// 一个元素写出再读回后的样子：只拿它（箭头再带上两端的元素）走一遍 serialize、parse，和写回整份文件时一样。
+// 读不回来（OA 丢掉它）时为 undefined。
+function storedForm(documents, path) {
+  const data = documents.get(path);
+  const mini = new Map([[path, data]]);
+  if (data?.type === 'arrow') for (const end of arrowEnds(data)) if (documents.has(`${ELEMENTS}${end}`)) mini.set(`${ELEMENTS}${end}`, documents.get(`${ELEMENTS}${end}`));
+  mini.set(META, { v: 1, title: '', order: [...mini.keys()].map(elementId) });
+  try {
+    return parseBoardText(boardText(mini)).documents.get(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * board/meta 两边都改了时逐字段三方合并，order 单独算：
+ * - 其他字段（title 等）：只一边改了用改了的；两边改得不一样算冲突，用文件的。
+ * - order：两边共有的元素，只一边调了先后就用那一边的先后，两边都调了（调得不一样）算冲突、用文件的；
+ *   再去掉任何一边删掉的，补上任何一边新加的（插到它在那一边顺序里前一个还在的元素之后）。
+ * 任何一方不是正常的 meta 时回答 null（整个按冲突处理，用文件的）。
+ */
+function mergeMeta(base, mine, theirs) {
+  if (!isMeta(base) || !isMeta(mine) || !isMeta(theirs)) return null;
+  const meta = {};
+  let conflict = false;
+  for (const key of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)])) {
+    if (key === 'order') continue;
+    const mineChanged = !isDeepStrictEqual(mine[key], base[key]);
+    const theirsChanged = !isDeepStrictEqual(theirs[key], base[key]);
+    if (mineChanged && theirsChanged && !isDeepStrictEqual(mine[key], theirs[key])) conflict = true;
+    const value = mineChanged && !theirsChanged ? mine[key] : theirs[key];
+    if (value !== undefined) meta[key] = value;
+  }
+  const inBase = new Set(base.order);
+  const inMine = new Set(mine.order);
+  const inTheirs = new Set(theirs.order);
+  const shared = new Set(base.order.filter((id) => inMine.has(id) && inTheirs.has(id)));
+  const sequence = (order) => order.filter((id) => shared.has(id));
+  const mineMoved = !isDeepStrictEqual(sequence(mine.order), sequence(base.order));
+  const theirsMoved = !isDeepStrictEqual(sequence(theirs.order), sequence(base.order));
+  if (mineMoved && theirsMoved && !isDeepStrictEqual(sequence(mine.order), sequence(theirs.order))) conflict = true;
+  const order = (mineMoved && !theirsMoved ? mine.order : theirs.order).filter((id) => !inBase.has(id) || shared.has(id));
+  for (const side of [mine.order, theirs.order]) {
+    side.forEach((id, index) => {
+      if (inBase.has(id) || order.includes(id)) return;
+      const before = side.slice(0, index).findLast((other) => order.includes(other));
+      order.splice(before === undefined ? 0 : order.indexOf(before) + 1, 0, id);
+    });
+  }
+  meta.order = order;
+  return { meta, conflict };
+}
+
+/**
+ * 视图（人）写 board/meta 时合并 order：视图给的顺序 `incoming` 和模块现在的顺序 `current`。
+ * - 双方都知道的、视图新加的：按视图给的顺序；
+ * - 已经不在的（`exists` 为假）：去掉；
+ * - 模块里有、视图不知道的（别人并发新加的）：留在原来的相对位置，插到它在模块顺序里前一个还在的之后。
+ */
+export function mergeOrder(current, incoming, exists) {
+  const order = [...new Set(incoming)].filter(exists);
+  const listed = new Set(order);
+  current.forEach((id, index) => {
+    if (listed.has(id) || incoming.includes(id) || !exists(id)) return;
+    const before = current.slice(0, index).findLast((other) => listed.has(other));
+    order.splice(before === undefined ? 0 : order.indexOf(before) + 1, 0, id);
+    listed.add(id);
+  });
+  return order;
+}
+
+export const boardFormat = Object.freeze({
+  name: 'board',
+  extensions: ['.board.json'],
+  labels: { file: '白板', entity: '元素', persistedPaths: 'board/meta、elements/<id>' },
+  limits: { entities: MAX_BOARD_ELEMENTS, documentBytes: 262_144 },
+
+  /** 合法的文档路径（含只在内存里的 board/inks、board/timer、board/claim-*）。 */
+  isPath: (path) => typeof path === 'string' && (MEMORY_PATH.test(path) || (path.startsWith(ELEMENTS) && ELEMENT_ID_PATTERN.test(elementId(path)))),
+  /** 进文件的文档（board/meta、elements/<id>）；别的只在内存里。 */
+  isPersisted: (path) => path === META || path.startsWith(ELEMENTS),
+  /** 计入限额的实体（元素）编号；别的路径为 null。 */
+  entityId: elementId,
+  countEntities: (documents) => [...documents.keys()].filter((path) => elementId(path) !== null).length,
+
+  /** 文件文本 → { documents, context }；读不了抛 bad_file。context 原样交回 serialize（白板是文件里的 url）。 */
+  parse(text) {
+    const { documents, url } = parseBoardText(text);
+    return { documents, context: { url } };
+  },
+  serialize: (documents, context) => boardText(documents, context?.url),
+
+  /** 文档能不能写进来：不能时回答原因。OA 读不了的元素写回时会被丢掉，不收（箭头连不上的另算，见 normalize）。 */
+  validate(path, data) {
+    const id = elementId(path);
+    if (id !== null && normalizeElement({ ...data, id }) === undefined) return `${path}：不是 OA 能读的元素`;
+    return undefined;
+  },
+
+  /** 外部改动与内存两边都改了同一文档时的三方合并：回答 { value, conflict }，合不了回答 null（以文件为准并记冲突）。 */
+  merge(path, base, mine, theirs) {
+    if (path !== META) return null;
+    const merged = mergeMeta(base, mine, theirs);
+    return merged && { value: merged.meta, conflict: merged.conflict };
+  },
+
+  /**
+   * 视图（人）的写不带 ifMatch，按字段合并、后写的赢；写 board/meta 时 order 和模块现在的合并（mergeOrder），
+   * 免得别人刚加的元素因为人调了层级而丢出顺序。`exists(path)`：这一批写完后文档在不在。
+   */
+  mergeIncoming(path, current, incoming, exists) {
+    if (path !== META || !isMeta(current) || !isMeta(incoming) || isDeepStrictEqual(current.order, incoming.order)) return incoming;
+    return { ...incoming, order: mergeOrder(current.order, incoming.order, (id) => exists(`${ELEMENTS}${id}`)) };
+  },
+
+  /**
+   * 让内存和写出的文件一致：回答要一并改掉的文档（路径 → 新值，null 为删掉）。`documents`：这一批写完后的全部文档（Map），
+   * `touched`：这一批写到的路径。
+   * - 写到的元素：换成写出再读回后的样子（OA 规整时会补默认字段、改写图片地址等）；
+   * - 端点不在（或不是盒子，OA 的 isBoxElement）的箭头：OA 写文件时丢掉，这里一起删；
+   * - board/meta：和元素一样换成写出再读回后的样子（title、order 等），整份白板走一遍 serialize、parse 取读回的 meta。
+   *   写到了它、它不在或不是正常的 meta、或 order 不是文件里的样子（不在的元素没去掉、没列的没补上）时才算，
+   *   只挪元素的批不必整份往返。文件里元素的先后：按 order，去掉不在的、去重，没列进去的按编号排在后面。
+   *   超过元素上限时 order 不取读回的（会被截短），用这样算出的。
+   */
+  normalize(documents, touched = []) {
+    const changes = new Map();
+    for (const path of touched) {
+      const data = documents.get(path);
+      if (elementId(path) === null || data === undefined) continue;
+      const stored = storedForm(documents, path);
+      if (stored !== undefined && !isDeepStrictEqual(stored, data)) changes.set(path, stored);
+    }
+    const boxes = new Set();
+    for (const [path, data] of documents) if (elementId(path) !== null && isBoxElement(changes.get(path) ?? data)) boxes.add(elementId(path));
+    for (const [path, data] of documents) {
+      if (elementId(path) === null || data?.type !== 'arrow') continue;
+      if (!arrowEnds(changes.get(path) ?? data).every((end) => boxes.has(end))) changes.set(path, null);
+    }
+    const meta = documents.get(META);
+    const exists = (id) => typeof id === 'string' && documents.has(`${ELEMENTS}${id}`) && changes.get(`${ELEMENTS}${id}`) !== null;
+    const order = [...new Set(isMeta(meta) ? meta.order : [])].filter(exists);
+    const listed = new Set(order);
+    order.push(...[...documents.keys()].map(elementId).filter((id) => id !== null && !listed.has(id) && exists(id)).sort());
+    if (touched.includes(META) || !isMeta(meta) || !isDeepStrictEqual(order, meta.order)) {
+      const board = new Map(documents);
+      for (const [path, data] of changes) data === null ? board.delete(path) : board.set(path, data);
+      // 交给 OA 的是规整后的 order：OA 先截前 800 项再去掉不在的，原样交过去，前面不在的编号会把后面的挤出顺序。
+      board.set(META, { ...meta, order });
+      const stored = parseBoardText(boardText(board)).documents.get(META);
+      // 超过元素上限（外部合并造成，写回暂停）时 OA 生成文件只留前面的元素，读回的 order 跟着截短：order 用上面不截短的。
+      if (order.length > MAX_BOARD_ELEMENTS) stored.order = order;
+      if (!isDeepStrictEqual(stored, meta)) changes.set(META, stored);
+    }
+    return changes;
+  },
+});

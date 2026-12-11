@@ -1,0 +1,81 @@
+// 把模块要用的 OA 白板代码（单文件格式的解析与生成、db 文档的拆分与组合、规整、阅读顺序）从 vendor/open-artifacts/ 打包成
+// plugin/lib/oa/board-core.mjs，供插件模块（缓冲层的格式转换，plugin/lib/board-format.mjs）在 Node 里直接 import。
+// 1. 在 .cache/core-build/ 组装工作副本，做法与 build-editor.mjs 相同：vendor 里的包和 tsconfig.json，加 build/ 的
+//    package.json、package-lock.json。vendor/open-artifacts/ 就是我们维护的源码（起点是上游 0.26.3，改动见 CHANGES.md），模块和编辑器用同一份。
+// 2. 安装构建依赖（npm ci --ignore-scripts），把 @openartifactsai/* 链接到工作副本的 packages/。
+// 3. 用 Vite 的库模式打成一个 ES 模块，不压缩、不带 sourcemap、文件名固定，开头写明来源与许可；附上 OA 的 LICENSE、NOTICE 和改动清单 CHANGES.md。
+//    入口直接引各个源文件，不引包的 index（那样会带进整个白板核心）。阅读顺序要用 wasm-wb-geom（几何，wasm 字节内嵌、同步加载），
+//    所以也附上 wasm-wb-geom 预编译 WASM 的第三方声明（vendor 里它旁边的 THIRD-PARTY-NOTICES.md）。
+// 可重复运行，产物逐字节相同。用法：node scripts/build-board-core.mjs
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+
+const SOURCE_COMMIT = 'd1bcf6a9bbd1498fe7dfeeb567f11e59b1acb954';
+const CORE = 'packages/whiteboard-core/src';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const vendor = join(root, 'vendor', 'open-artifacts');
+const work = join(root, '.cache', 'core-build');
+const target = join(root, 'plugin', 'lib', 'oa');
+
+const run = (command, args) => execFileSync(command, args, { cwd: work, stdio: 'inherit' });
+
+await rm(work, { recursive: true, force: true });
+await mkdir(work, { recursive: true });
+await cp(join(vendor, 'packages'), join(work, 'packages'), { recursive: true });
+await cp(join(vendor, 'tsconfig.json'), join(work, 'tsconfig.json'));
+await cp(join(root, 'build', 'package.json'), join(work, 'package.json'));
+await cp(join(root, 'build', 'package-lock.json'), join(work, 'package-lock.json'));
+
+
+run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
+await mkdir(join(work, 'node_modules', '@openartifactsai'), { recursive: true });
+for (const dir of await readdir(join(work, 'packages'))) {
+  const { name } = JSON.parse(await readFile(join(work, 'packages', dir, 'package.json'), 'utf8'));
+  await symlink(join('..', '..', 'packages', dir), join(work, 'node_modules', name));
+}
+
+const entry = join(work, 'board-core.ts');
+await writeFile(entry, `export { BOARD_FILE_FORMAT, BOARD_FILE_VERSION, boardFileJsonReplacer, buildBoardFile, parseBoardFile } from './${CORE}/board-file.ts';
+export { BOARD_META_PATH, composeBoard, decomposeBoard } from './${CORE}/codec.ts';
+export { normalizeElement, parseBoardContent } from './${CORE}/normalize.ts';
+export { ELEMENT_ID_PATTERN, ELEMENT_TYPES, MAX_BOARD_ELEMENTS, isBoxElement } from './${CORE}/schema.ts';
+export { orderElementsForReading } from './${CORE}/reading-order.ts';
+export { normalizeImageSource } from './${CORE}/image-source.ts';
+`);
+
+const banner = `// 由 scripts/build-board-core.mjs 从 vendor/open-artifacts/ 打包，不要手改。源码起点是 Open Artifacts 0.26.3（提交 ${SOURCE_COMMIT}），
+// 之后由 Coda Artifacts 直接修改，改动见同目录的 CHANGES.md。Open Artifacts 以 Apache-2.0 许可发布（Copyright 2026 Jim Liu 宝玉），见同目录的 LICENSE、NOTICE。
+// 内嵌的 wasm-wb-geom WASM 里有 Rust 标准库、wasm-bindgen 等第三方代码，声明见同目录的 wasm-wb-geom__THIRD-PARTY-NOTICES.md。`;
+const { build } = await import(pathToFileURL(join(work, 'node_modules', 'vite', 'dist', 'node', 'index.js')).href);
+const out = join(work, 'dist');
+await build({
+  configFile: false,
+  root: work,
+  logLevel: 'warn',
+  build: {
+    outDir: out,
+    emptyOutDir: true,
+    copyPublicDir: false,
+    minify: false,
+    sourcemap: false,
+    target: 'es2022',
+    lib: { entry, formats: ['es'], fileName: () => 'board-core.mjs' },
+  },
+});
+
+// 开头的来源与许可注释自己加（Vite 库模式下 rollup 的 output.banner 没有写进产物）。
+const bundle = `${banner}\n${await readFile(join(out, 'board-core.mjs'), 'utf8')}`;
+const bare = [...bundle.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"]+)['"]/gm)].map(([, spec]) => spec);
+if (bare.length > 0) throw new Error(`打包结果还引用了别的模块：${bare.join('、')}`);
+// 先在 Vite 的输出目录里放齐产物和许可文件，全部成功后再替换 plugin/lib/oa/：中途失败旧产物不动。
+await writeFile(join(out, 'board-core.mjs'), bundle);
+await cp(join(vendor, 'LICENSE'), join(out, 'LICENSE'));
+await cp(join(vendor, 'NOTICE'), join(out, 'NOTICE'));
+await cp(join(vendor, 'CHANGES.md'), join(out, 'CHANGES.md'));
+await cp(join(vendor, 'packages', 'wasm-wb-geom', 'THIRD-PARTY-NOTICES.md'), join(out, 'wasm-wb-geom__THIRD-PARTY-NOTICES.md'));
+await rm(target, { recursive: true, force: true });
+await rename(out, target);
+console.log(`已打包到 ${join(target, 'board-core.mjs')}（${Math.round(bundle.length / 1024)} KiB，起点 OA ${SOURCE_COMMIT.slice(0, 8)}，改动见 CHANGES.md）`);

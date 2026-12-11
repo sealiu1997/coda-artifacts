@@ -1,0 +1,252 @@
+// agent 工具：两个协议的操作和流（清单 contributes.protocols），会话里叫 <命名空间>_<协议短名>_<操作或流>。见 docs/module-api.md 第 11 节。
+// - coda-artifacts/board@1（白板，coda-artifacts_board_*）：读写白板（read、write）和读的流 image（取图片原图），按白板格式。
+// - coda-artifacts/artifact@1（批注与版本，coda-artifacts_artifact_*）：批注线程（threads、thread、reply、resolve）和版本（versions、version、compare、restore），
+//   与文件格式无关，以后的文档、表格等也用它。入参、结果和白板的一样。
+// - 文件用相对「调用工具的会话」工作目录的路径指定，经 buffer.open 按和 /open 相同的规则核对、登记、载入。
+//   调用的会话取 ctx.caller.parent（Coda 填的直接调用方，kind 为 coda/thread@1）；没有就拒绝（no_session），不接受参数里自报的会话。
+// - 改白板经缓冲层，记为 agent 和它的会话。每条写都带 ifMatch：没给的按 null（必须不存在）。所以改、删已有文档必须带读到的 hash，
+//   agent 盖不掉它没看过的改动；对不上时不写，把现在的版本交回去（written: false、conflicts）。
+// - 图片：交给 agent 的元素内容里（read 的 full、write 冲突的 current、version 的 full、compare 在两版交给 agent 的样子上比），
+//   data URL 形式的 src 换成摘要 { mime, bytes, sha256 }（board-elements.mjs），一张图不会撑爆工具结果；
+//   原图经读的流 image 取（会话把应答体写进自己的临时目录，交回路径）。只认图片元素，别的类型多带的 src 不动。
+//   把摘要当 src 写回（这批套到现在的文档上之后是图片元素、src 不是 OA 收的图片）以 invalid 拒绝。
+// - 批注：列线程、读一个、以 agent 身份回复（agent 状态变成 replied）、标记已处理。改动经缓冲层的事件流实时推给打开的视图。
+// - 版本：按文件列（mine 只看调用的会话）、不给文件时列调用会话在它工作目录里改过的全部文件；读一版（摘要或整块）、比较两版、恢复。
+//   恢复记为 agent 和它的会话，要带它看到的当前版本（current），白板之后又变过就不恢复（restored: false、conflict）。
+// 工具需要一条记录作对象（target）：activate 时给每个协议登记恰好一条记录（「白板」「批注与版本」），会话调用时省略 target 就是本机这一条。
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { decodeDataUrl, elementForAgent, elementSummary as summary, isImageSource, normalizedElement, oneLine, orderedIds } from './board-elements.mjs';
+import { AGENT } from './comments.mjs';
+import { mergePatch } from './buffer.mjs';
+import { BufferError } from './errors.mjs';
+import { readMeta, registeredFile, workspaceOf } from './files.mjs';
+import { checkVersion, compareStates, groupVersions, readHistory, stateAt } from './history.mjs';
+
+export const BOARD_KIND = 'coda-artifacts/board@1';
+export const ARTIFACT_KIND = 'coda-artifacts/artifact@1';
+const THREAD = 'coda/thread@1';
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const IMAGE_HINT = '图片的 src 要是图片的 data URL，不能写 read 给的摘要。改位置、大小、裁剪用 update，只给要改的字段，不带 src；换图才在 src 写新图片的 data URL';
+
+/**
+ * 写之前拦下把图片摘要当 src 写回的：把这批按顺序套到现在的文档上（set 整个换，update 按 RFC 7396 合并，同缓冲层），
+ * 合并后是图片元素的，src 要是 OA 收的图片（isImageSource）。别的类型的元素不查（{"src": null} 清掉多余的 src 照常）。
+ */
+function checkImageWrites(writes, documents) {
+  const next = new Map();
+  for (const write of writes) {
+    const before = next.has(write.path) ? next.get(write.path) : (documents.get(write.path) ?? null);
+    const after = write.op === 'set' ? write.data : write.op === 'update' ? mergePatch(before, write.patch) : null;
+    next.set(write.path, after);
+    if (String(write.path).startsWith('elements/') && isObject(after) && after.type === 'image' && !isImageSource(after.src)) {
+      throw new BufferError('invalid', `${write.path}：${IMAGE_HINT}`);
+    }
+  }
+}
+
+/** 一版白板交给 agent 看的样子（元素经 elementForAgent，图片的 data URL 换成摘要）。compare 在它上面比，两版 src 的前后值就是摘要。 */
+const forAgent = (documents) => new Map([...documents].map(([path, data]) => [path, path.startsWith('elements/') ? elementForAgent(data) : data]));
+
+/** 列表上的一条版本（history.mjs 的 groupVersions）给 agent 看的样子。 */
+const versionLine = (group, session) => ({
+  version: group.version,
+  from: group.from,
+  first: group.first,
+  at: group.at,
+  actor: group.actor,
+  session: group.session,
+  mine: group.session === session,
+  ...(group.restoredFrom ? { restoredFrom: group.restoredFrom } : {}),
+  elements: group.elements,
+  meta: group.meta,
+});
+
+function threadSummary(thread) {
+  const last = thread.messages.at(-1);
+  return {
+    id: thread.id,
+    label: thread.label,
+    ids: Array.isArray(thread.location?.ids) ? thread.location.ids : [],
+    status: thread.status,
+    agent: thread.agent?.status ?? null,
+    messages: thread.messages.length,
+    last: last ? { author: last.author.kind, text: last.text.slice(0, 200) } : null,
+  };
+}
+
+/** 登记操作和记录。回答 disposables。 */
+export async function registerTools(coda, { buffer, comments }) {
+  const sessionOf = (ctx) => {
+    const parent = ctx?.caller?.parent;
+    if (parent?.kind !== THREAD || typeof parent.id !== 'string' || !parent.id) {
+      throw coda.error('no_session', 'Coda Artifacts 的工具只能由会话调用：文件按调用会话的工作目录核对', { effects: 'none' });
+    }
+    return parent.id;
+  };
+  const fileOf = async (input, session) => buffer.open({ session, path: input.file });
+  // 只读的版本操作：凭登记信息找文件，不要求文件还在（规则同不给文件时的 versions）。
+  const recordedFile = (input, session) => registeredFile(coda, state, { session, path: input.file });
+  const state = coda.plugin.state;
+  // 一个文件的某一版（先核对版本在不在）。
+  const versionOf = async (id, version, history) => {
+    checkVersion(history, version);
+    return stateAt(state, id, version, history);
+  };
+
+  // 白板的读写（coda-artifacts/board@1）。
+  const board = {
+    async read(input, session) {
+      const meta = await fileOf(input, session);
+      // 先用 stat 核对一次文件：监听的通知万一丢了，agent 也不会读到旧内容。
+      const { documents, problem } = await buffer.snapshot(meta.id, { checkDisk: true });
+      const docs = new Map(documents.map((doc) => [doc.path, doc]));
+      const board = docs.get('board/meta');
+      const ids = orderedIds([...docs.keys()], (path) => docs.get(path)?.data);
+      const element = (id) => docs.get(`elements/${id}`);
+      // ids 的一项是元素 id，或 board/meta（完整的 meta，hash 可直接作写它的 ifMatch）。
+      const full = (id) => {
+        const path = id === 'board/meta' ? id : `elements/${id}`;
+        const doc = docs.get(path);
+        return { id, path, data: elementForAgent(doc?.data ?? null), hash: doc?.sha256 ?? null };
+      };
+      return {
+        file: meta.path,
+        title: board?.data.title ?? '',
+        meta: { path: 'board/meta', hash: board?.sha256 ?? null },
+        elements: ids.map((id) => summary(id, element(id).data, element(id).sha256)),
+        ...(input.ids ? { full: input.ids.map(full) } : {}),
+        ...(problem ? { problem } : {}),
+      };
+    },
+    async write(input, session) {
+      const meta = await fileOf(input, session);
+      // 只让 agent 写进文件的文档（read 也只给这些的 hash）；board/inks、board/timer 等只在内存里的不开放。
+      const other = input.writes.find((write) => write.path !== 'board/meta' && !String(write.path).startsWith('elements/'));
+      if (other) throw new BufferError('invalid', `只能写 elements/<id> 和 board/meta：${other.path}`);
+      const { documents } = await buffer.snapshot(meta.id, { checkDisk: true });
+      checkImageWrites(input.writes, new Map(documents.map((doc) => [doc.path, doc.data])));
+      const writes = input.writes.map((write) => ({ ...write, ifMatch: write.ifMatch ?? null }));
+      try {
+        const receipt = await buffer.write(meta.id, writes, { actor: 'agent', session, checkDisk: true });
+        return { written: true, seq: receipt.seq, hashes: receipt.hashes };
+      } catch (error) {
+        if (error.code !== 'conflict') throw error;
+        const docs = new Map((await buffer.snapshot(meta.id)).documents.map((doc) => [doc.path, doc]));
+        return {
+          written: false,
+          message: '有文档和你读到的不一样（或新建的已经存在），整批没写。conflicts 里是现在的版本，读过再改。',
+          conflicts: error.paths.map(({ path, expected }) => ({ path, expected, hash: docs.get(path)?.sha256 ?? null, current: elementForAgent(docs.get(path)?.data ?? null) })),
+        };
+      }
+    },
+  };
+
+  // 批注与版本（coda-artifacts/artifact@1），与文件格式无关。
+  const artifact = {
+    async threads(input, session) {
+      const meta = await fileOf(input, session);
+      const status = input.status ?? 'open';
+      const { threads } = await comments.list(meta.id);
+      return { file: meta.path, threads: threads.filter((one) => status === 'all' || one.status === status).map(threadSummary) };
+    },
+    async thread(input, session) {
+      const meta = await fileOf(input, session);
+      return { file: meta.path, thread: await comments.thread(meta.id, input.thread) };
+    },
+    async reply(input, session) {
+      const meta = await fileOf(input, session);
+      return { file: meta.path, thread: await comments.agentReply(meta.id, input.thread, input.text) };
+    },
+    async resolve(input, session) {
+      const meta = await fileOf(input, session);
+      return { file: meta.path, thread: await comments.setResolved(meta.id, input.thread, true, AGENT) };
+    },
+    async versions(input, session) {
+      if (input.file !== undefined) {
+        const meta = await recordedFile(input, session);
+        const history = await readHistory(state, meta.id);
+        const groups = groupVersions(history).filter((group) => !input.mine || group.session === session);
+        return { file: meta.path, current: history.head, versions: groups.map((group) => versionLine(group, session)) };
+      }
+      // 不给文件：调用会话在它工作目录里改过的全部文件（只看检出目录就是这个工作目录的文件，不读别的工作树的记录）。
+      const { checkout } = await workspaceOf(coda, session);
+      const files = [];
+      for (const id of await readdir(join(state, 'files')).catch(() => [])) {
+        const meta = await readMeta(state, id).catch(() => null);
+        if (meta?.checkout !== checkout) continue;
+        const history = await readHistory(state, id);
+        const groups = groupVersions(history).filter((group) => group.session === session);
+        if (groups.length > 0) files.push({ file: meta.path, current: history.head, versions: groups.map((group) => versionLine(group, session)) });
+      }
+      return { session, files };
+    },
+    async version(input, session) {
+      const meta = await recordedFile(input, session);
+      const documents = await versionOf(meta.id, input.version, await readHistory(state, meta.id));
+      const data = (path) => documents.get(path);
+      const ids = orderedIds([...documents.keys()], data);
+      if (input.full) return { file: meta.path, version: input.version, meta: data('board/meta') ?? null, elements: ids.map((id) => ({ id, data: elementForAgent(data(`elements/${id}`)) })) };
+      return { file: meta.path, version: input.version, title: data('board/meta')?.title ?? '', elements: ids.map((id) => summary(id, data(`elements/${id}`))) };
+    },
+    async compare(input, session) {
+      const meta = await recordedFile(input, session);
+      const history = await readHistory(state, meta.id);
+      const before = await versionOf(meta.id, input.from, history);
+      const after = await versionOf(meta.id, input.to, history);
+      const { added, removed, changed, meta: board } = compareStates(forAgent(before), forAgent(after));
+      const brief = (documents) => (id) => summary(id, documents.get(`elements/${id}`));
+      return {
+        file: meta.path,
+        from: input.from,
+        to: input.to,
+        added: added.map(brief(after)),
+        removed: removed.map(brief(before)),
+        changed: changed.map(({ id, fields }) => ({ id, type: normalizedElement(id, after.get(`elements/${id}`)).type, fields })),
+        meta: board,
+      };
+    },
+    async restore(input, session) {
+      const meta = await fileOf(input, session);
+      try {
+        const { version, changed } = await buffer.restore(meta.id, { version: input.version, current: input.current, actor: 'agent', session });
+        if (version === null) return { restored: false, version: null, message: `白板已经和版本 ${input.version} 一样，没有写` };
+        return { restored: true, version, changed };
+      } catch (error) {
+        if (error.code !== 'conflict') throw error;
+        return { restored: false, conflict: true, message: `${error.message}。先用 versions 看看之后的改动，确定还要恢复再带上新的 current。`, current: error.current };
+      }
+    },
+  };
+
+  // 缓冲层、批注的错误（docs/module-api.md 第 4 节的错误码）在动手之前就失败了，什么也没写。
+  const guarded = async (ctx, run) => {
+    const session = sessionOf(ctx);
+    try {
+      return await run(session);
+    } catch (error) {
+      if (error instanceof BufferError) throw coda.error(error.code, error.message, { effects: 'none' });
+      throw error;
+    }
+  };
+  const handle = (kind, operations) => Object.entries(operations).map(([name, run]) => coda.handle(kind, name, (input, ctx) => guarded(ctx, (session) => run(input, session))));
+  const disposables = [...handle(BOARD_KIND, board), ...handle(ARTIFACT_KIND, artifact)];
+
+  // 读的流 image：一张图片元素的原图。会话把应答体写进自己的临时目录（tool-results/），交回路径和字节数。
+  // 错误在第一个字节之前用 coda.error 抛（会话看到错误码和说明）；回 4xx 的 Response 会话只看到「HTTP 状态」。
+  disposables.push(await coda.stream(BOARD_KIND, 'image', (request, ctx) => guarded(ctx, async (session) => {
+    const { file, id } = ctx.input;
+    const meta = await fileOf({ file }, session);
+    const { documents } = await buffer.snapshot(meta.id, { checkDisk: true });
+    const data = documents.find((doc) => doc.path === `elements/${id}`)?.data;
+    if (!data) throw new BufferError('not_found', `没有这个元素：${id}`);
+    if (data.type !== 'image') throw new BufferError('invalid', `元素 ${id} 不是图片`);
+    const image = decodeDataUrl(data.src);
+    if (!image) throw new BufferError('invalid', `元素 ${id} 的 src 不是内嵌的图片（${oneLine(data.src, 200)}），插件里没有它的原图`);
+    return new Response(image.bytes, { headers: { 'content-type': image.mime, 'content-length': String(image.bytes.length) } });
+  })));
+  await coda.replace(BOARD_KIND, [{ key: 'boards', spec: { name: '白板' }, status: {} }]);
+  await coda.replace(ARTIFACT_KIND, [{ key: 'artifacts', spec: { name: '批注与版本' }, status: {} }]);
+  return disposables;
+}

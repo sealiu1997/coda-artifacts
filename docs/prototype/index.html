@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coda Artifacts 原型</title>
+<style>
+:root{
+  --page:#e8e8ec; --ink:#1d1d1f; --ink2:#6e6e73; --ink3:#8e8e93; --line:#e2e2e7; --panel:#fff; --side:#f3f3f5; --canvas:#f7f7f9;
+  --accent:#0a84ff; --accent-soft:#e8f2ff; --amber:#a95a00; --amber-soft:#fff2df; --green:#1d8048; --green-soft:#e4f4e9;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--page);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;padding:12px 16px 28px;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.ic{width:16px;height:16px;flex-shrink:0;vertical-align:-3px}
+
+/* ---------- preview controls (not product UI) ---------- */
+.pv{border:1.5px dashed #a9a9b2;border-radius:10px;background:#f6f6f8;padding:8px 10px;margin:0 auto 14px;max-width:960px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:#55555c}
+.pv-tag{font-weight:600;letter-spacing:.04em;color:#7a7a82}
+.pv-steps{display:flex;flex-wrap:wrap;gap:4px}
+.pv button{border:1px solid #c9c9d0;background:#fff;border-radius:999px;padding:3px 10px;font-size:12px;color:#44444a}
+.pv button.on{background:#3a3a40;border-color:#3a3a40;color:#fff}
+.pv .pv-anno{margin-left:auto}
+.dev{max-width:960px;margin:0 auto 6px;font-size:11px;font-weight:600;letter-spacing:.06em;color:#7a7a82}
+.legend{max-width:960px;margin:10px auto 0;border:1.5px dashed #a9a9b2;border-radius:10px;background:#f6f6f8;padding:8px 12px;font-size:12.5px;color:#44444a;display:none}
+.legend.show{display:block}
+.legend ol{margin:0;padding:0;list-style:none}
+.legend li{display:flex;gap:8px;padding:3px 0}
+.legend li .n{flex-shrink:0}
+.anno{position:absolute;z-index:30;top:-7px;left:-7px;width:18px;height:18px;border-radius:50%;background:#ff3b30;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 0 0 2px #fff;pointer-events:none}
+.legend .anno{position:static;display:inline-block;box-shadow:none}
+.anno.in{top:8px;left:8px}
+.i-top .anno.in{top:4px;left:auto;right:4px}
+.anno.il{position:static;display:inline-block;flex-shrink:0;margin-right:4px;vertical-align:1px;box-shadow:none}
+
+/* ---------- Mac frame ---------- */
+.mac-wrap{max-width:960px;margin:0 auto;position:relative;overflow:hidden;border-radius:12px}
+.mac{width:960px;height:600px;transform-origin:0 0;position:absolute;left:0;top:0;background:var(--panel);border-radius:12px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.12)}
+.m-title{height:28px;background:#ececef;border-bottom:1px solid #d9d9de;display:flex;align-items:center;gap:8px;padding:0 12px;position:relative}
+.tl{width:12px;height:12px;border-radius:50%;display:inline-block}
+.tl.r{background:#ff5f57}.tl.y{background:#febc2e}.tl.g{background:#28c840}
+.m-title-text{position:absolute;left:0;right:0;text-align:center;font-size:12.5px;color:#55555c;font-weight:600;pointer-events:none}
+.m-body{display:flex;height:572px}
+.m-side{width:180px;background:var(--side);border-right:1px solid var(--line);padding:12px 8px;font-size:13px}
+.side-h{font-size:11px;color:var(--ink3);font-weight:600;padding:0 8px 6px}
+.side-proj{font-weight:600;padding:8px 8px 4px;color:#3a3a40}
+.side-item{padding:5px 8px 5px 18px;border-radius:6px;color:#3a3a40}
+.side-item.on{background:#dcdce2;font-weight:600}
+.m-conv{width:340px;border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative}
+.conv-h{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:8px;padding:12px 14px 0}
+.conv-h small{color:var(--ink3)}
+.conv-body{flex:1;overflow:hidden;padding:14px;display:flex;flex-direction:column;justify-content:flex-end;gap:12px}
+.tcard{position:relative;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;background:#fbfbfd}
+.tc-h{display:flex;align-items:center;gap:6px}
+.tc-h .ic{color:var(--accent)}
+.tc-h .th-status{margin-left:auto}
+.tc-src{font-size:11.5px;color:var(--ink3)}
+.tc-a{display:flex;gap:14px;font-size:12px}
+.tc-a button{color:var(--accent)}
+.msg.user{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.bubble{background:#efeff3;border-radius:14px;padding:7px 12px;max-width:260px}
+.msg.agent p{margin:0 0 8px}
+.attach{position:relative;font-size:12px;color:var(--ink2);background:#f6f6f8;border:1px solid var(--line);border-radius:8px;padding:3px 8px}
+.filechip{position:relative;display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;width:100%;text-align:left;background:#fff}
+.filechip .ic{width:22px;height:22px;color:var(--accent)}
+.filechip span{display:flex;flex-direction:column}
+.filechip small{color:var(--ink3);font-size:12px}
+.composer{border-top:1px solid var(--line);padding:10px 12px 12px;position:relative}
+.composer .input{border:1px solid var(--line);border-radius:10px;padding:9px 12px;color:var(--ink3);background:#fff}
+.pending{position:relative;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--amber);background:var(--amber-soft);border-radius:8px;padding:4px 8px;margin-bottom:8px}
+.pending .dot{width:6px;height:6px;border-radius:50%;background:#e08a1e}
+.m-right{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+
+/* resource manager (another plugin) */
+.rm-h{position:relative;height:44px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:8px;padding:12px 14px 0}
+.rm-h small{color:var(--ink3)}
+.rm-tree{position:relative;padding:8px 6px;font-size:13px}
+.rm-tree .row{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;color:#3a3a40}
+.rm-tree .i1{padding-left:24px}.rm-tree .i2{padding-left:40px}
+.rm-tree .row.sel{background:var(--accent);color:#fff}
+.ctx{position:absolute;left:172px;top:84px;width:140px;background:#fff;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.16),0 0 0 1px rgba(0,0,0,.08);padding:5px;font-size:13px;z-index:5}
+.ctx2{left:300px;top:108px;width:136px}
+.ctx-i{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:5px;width:100%;text-align:left;white-space:nowrap}
+.ctx-i.sub{background:#ececf0}
+.ctx-i.sub span{margin-left:auto;color:var(--ink3)}
+.ctx-i.hi{background:var(--accent);color:#fff}
+.ctx-sep{height:1px;background:var(--line);margin:4px 2px}
+
+/* artifacts shell (ours) */
+.shell{position:relative;height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;background:#fff}
+.shell-t{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.shell-t .ic{width:20px;height:20px;color:var(--accent)}
+.shell-t div{display:flex;flex-direction:column;line-height:1.2;min-width:0}
+.shell-t b{font-size:13.5px}
+.shell-t small{font-size:11px;color:var(--ink3)}
+.shell-r{display:flex;align-items:center;gap:6px}
+.pill{position:relative;display:inline-flex;align-items:center;gap:3px;font-size:11.5px;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.pill.ok{background:var(--green-soft);color:var(--green)}
+.pill.warn{background:var(--amber-soft);color:var(--amber)}
+.pill .ic{width:12px;height:12px;vertical-align:0}
+.target{position:relative;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:7px;padding:3px 8px;font-size:12px;white-space:nowrap}
+.target .ic{width:13px;height:13px;color:var(--accent)}
+.more{width:26px;height:26px;border-radius:6px;color:var(--ink2);font-size:16px}
+
+/* editor area (OA editor, shown simplified) */
+.canvas{position:relative;flex:1;background-color:var(--canvas);background-image:radial-gradient(#d4d4da 1px,transparent 1px);background-size:16px 16px;overflow:hidden}
+.board-box{position:absolute}
+.mac .board-box{left:20px;top:50px;width:400px}
+.board-box svg{display:block;width:100%;height:auto;overflow:visible}
+.node{cursor:pointer}
+.zoom{position:absolute;right:12px;top:12px;background:#fff;border-radius:8px;padding:3px 9px;font-size:12px;color:var(--ink2);box-shadow:0 1px 3px rgba(0,0,0,.12),0 0 0 1px rgba(0,0,0,.05)}
+.tools{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:2px;background:#fff;border-radius:12px;padding:4px;box-shadow:0 4px 14px rgba(0,0,0,.12),0 0 0 1px rgba(0,0,0,.06)}
+.tools span{width:36px;height:34px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#48484e}
+.tools span.on{background:var(--accent-soft);color:var(--accent)}
+.tools .ic{width:18px;height:18px}
+.mini{position:absolute;display:flex;align-items:center;gap:6px;background:#fff;border-radius:10px;padding:6px 8px;box-shadow:0 6px 18px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.06);font-size:12px;z-index:6}
+.swc{width:16px;height:16px;border-radius:50%;background:var(--c);border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.15)}
+.swc.on{box-shadow:0 0 0 2px var(--accent)}
+.mini .sep{width:1px;height:18px;background:var(--line)}
+.mini .stp{width:20px;height:20px;border-radius:5px;background:#f2f2f5}
+.mini .lbl{color:var(--ink2)}
+.mini-c{display:inline-flex;align-items:center;gap:4px;color:var(--accent);font-weight:600}
+.pop{position:absolute;background:#fff;border-radius:12px;padding:10px 12px;box-shadow:0 10px 28px rgba(0,0,0,.16),0 0 0 1px rgba(0,0,0,.06);font-size:12.5px;z-index:7}
+.pop-h{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.av{width:20px;height:20px;border-radius:50%;background:#5e5ce6;color:#fff;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.av.ag{background:#1d8048}
+.pop-text{border:1px solid var(--accent);border-radius:8px;padding:6px 8px;min-height:44px;line-height:1.45}
+.pop-send{display:flex;align-items:center;gap:6px;margin:8px 0;color:#3a3a40}
+.switch{width:28px;height:16px;border-radius:999px;background:#34c759;position:relative;flex-shrink:0}
+.switch::after{content:"";position:absolute;right:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff}
+.pop-b{display:flex;justify-content:flex-end;gap:6px}
+.pop-b button{border-radius:7px;padding:4px 12px;background:#f0f0f3}
+.pop-b .pri{background:var(--accent);color:#fff}
+.thread{position:absolute;background:#fff;border-radius:12px;padding:8px 10px;box-shadow:0 8px 22px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.06);font-size:12px;z-index:6;display:flex;flex-direction:column;gap:6px}
+.th-row{display:flex;gap:6px;align-items:flex-start;line-height:1.4}
+.th-status{align-self:flex-start;border-radius:999px;padding:1px 8px;font-size:11px}
+.th-status.warn{background:var(--amber-soft);color:var(--amber)}
+.th-status.ok{background:var(--green-soft);color:var(--green)}
+.toast{position:absolute;left:50%;top:12px;transform:translateX(-50%);background:#1d1d1f;color:#fff;border-radius:999px;padding:5px 12px;font-size:12px;display:flex;align-items:center;gap:6px;white-space:nowrap;z-index:8}
+.toast .ic{width:13px;height:13px}
+
+/* ---------- iPhone frame ---------- */
+.ios-wrap{position:relative;max-width:960px;margin:0 auto;overflow:hidden}
+.ios{width:340px;height:700px;border-radius:44px;background:#fff;box-shadow:0 0 0 10px #1d1d1f,0 0 0 11px #3a3a3c,0 14px 30px rgba(0,0,0,.22);overflow:hidden;position:absolute;top:12px;left:50%;margin-left:-170px;transform-origin:50% 0;display:flex;flex-direction:column}
+.i-status{height:44px;display:flex;align-items:center;justify-content:space-between;padding:6px 26px 0;font-size:14px;flex-shrink:0}
+.i-status span{font-size:11px;letter-spacing:1px}
+.home{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);width:120px;height:5px;border-radius:3px;background:#1d1d1f;z-index:20}
+.i-top{position:relative;height:50px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid var(--line);flex-shrink:0}
+.i-back{font-size:28px;line-height:1;color:var(--accent);width:22px}
+.i-title{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.2}
+.i-title b{font-size:15px}
+.i-title small{position:relative;font-size:11.5px;color:var(--green);align-self:flex-start}
+.i-title small.warn{color:var(--amber)}
+.i-target{position:relative;display:inline-flex;align-items:center;gap:3px;border:1px solid var(--line);border-radius:8px;padding:4px 7px;font-size:12px;white-space:nowrap}
+.i-target .ic{width:13px;height:13px;color:var(--accent)}
+.i-more{width:24px;color:var(--ink2);font-size:17px}
+.ios .canvas{flex:1}
+.ios .board-box{left:10px;top:96px;width:320px}
+.ios .tools{bottom:26px}
+.ios .tools span{width:40px;height:38px}
+.i-ctx{position:absolute;left:12px;right:12px;bottom:84px;background:#fff;border-radius:14px;padding:8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.06);display:flex;align-items:center;gap:8px;font-size:12.5px;z-index:6}
+.i-ctx .grow{flex:1}
+.i-ctx .swc{width:20px;height:20px}
+.i-chip{position:absolute;left:12px;right:12px;bottom:84px;background:#fff;border-radius:14px;padding:8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.12),0 0 0 1px rgba(0,0,0,.06);font-size:12.5px;display:flex;align-items:center;gap:8px;z-index:6}
+.i-chip .ic{color:var(--accent)}
+.i-chip .th-status{margin-left:auto}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:18px 18px 0 0;box-shadow:0 -8px 26px rgba(0,0,0,.16);padding:8px 16px 34px;z-index:9;font-size:14px}
+.sheet .grab{width:36px;height:5px;border-radius:3px;background:#d1d1d6;margin:0 auto 10px}
+.sheet .pop-text{min-height:64px;font-size:14px}
+.sheet .pop-b button{padding:7px 16px;font-size:14px}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.25);z-index:8}
+.i-nav{height:50px;display:flex;align-items:center;padding:0 10px;border-bottom:1px solid var(--line);position:relative;flex-shrink:0}
+.i-nav .i-back{font-size:15px;width:auto;display:flex;align-items:center;gap:2px}
+.i-nav b{position:absolute;left:0;right:0;text-align:center;font-size:16px;pointer-events:none}
+.i-list{position:relative;flex:1}
+.i-row{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line)}
+.i-row .ic{width:26px;height:26px;color:#5b8def}
+.i-row.board .ic{color:var(--accent)}
+.i-row div{display:flex;flex-direction:column;line-height:1.25}
+.i-row small{color:var(--ink3);font-size:12px}
+.asheet{position:absolute;left:8px;right:8px;bottom:26px;z-index:9;display:flex;flex-direction:column;gap:8px}
+.asheet .grp{background:rgba(250,250,252,.98);border-radius:14px;overflow:hidden}
+.asheet .hd{text-align:center;font-size:12.5px;color:var(--ink3);padding:10px}
+.asheet .act{position:relative;display:block;width:100%;text-align:center;padding:14px;font-size:17px;color:var(--accent);border-top:1px solid var(--line)}
+.asheet .act.cancel{font-weight:600;border-top:0}
+</style>
+</head>
+<body>
+
+<div class="pv" role="group" aria-label="原型预览控制">
+  <span class="pv-tag">原型预览</span>
+  <div class="pv-steps" id="steps"></div>
+  <button class="pv-anno" data-action="annotate" id="annoBtn">标注</button>
+</div>
+
+<div class="dev">MAC</div>
+<div class="mac-wrap" id="macWrap"><div class="mac" id="mac"></div></div>
+
+<div class="dev" style="margin-top:18px">IPHONE</div>
+<div class="ios-wrap" id="iosWrap"><div class="ios" id="ios"></div></div>
+
+<div class="legend" id="legend"></div>
+
+<script>
+const STEPS=[[1,'打开'],[2,'编辑'],[3,'批注'],[4,'送达'],[5,'Agent 更新']];
+const NOTES={
+  1:'Coda 外壳（我们写）：显示是哪个文件、保存状态、发给哪个会话、送达状态。',
+  2:'OA 白板编辑器：锁定版本、原样运行。这块是示意，没照它的真实界面画；选中、改样式、批注这些交互是它自带的。离开 OA 自己的外壳时，它会自己画标题、批注等控件，和外壳重复的已在 OA 源码里去掉（导出、计时器、多人协作已裁掉）。',
+  3:'投递目标：能访问这个文件的会话都可以选，产物本身不绑定会话。',
+  4:'保存状态：每次编辑立即写回项目里的文件，切走视图也不丢。这个状态编辑器自己也会显示，最终只留一处。',
+  5:'会话里的批注线程：送达后显示成一张线程卡片，状态随 agent 读取、回复更新，agent 的回复同时写回白板上的批注。这需要 Coda 新增会话线程能力；现在只能用知会发纯文本，下一轮才读到。',
+  6:'入口：资源管理器的「打开方式」，打开时带上文件路径和当前会话。',
+  7:'批注线程：存在产物文件夹里，用 OA 的评论格式；agent 能读，也能回复和标记处理完。'
+};
+const COLORS={orange:['#fff1db','#e0a650'],red:['#ffe4e1','#e2766b'],blue:['#e6f0ff','#6f9fe6'],green:['#e6f6ec','#5fb882'],purple:['#efe9ff','#a08ae0'],gray:['#f2f2f5','#a1a1a8']};
+const S={step:1,color:'red',size:16,annotate:false};
+let used=new Set();
+
+function icon(n){
+  const p={
+    board:'<rect x="2.5" y="3.5" width="15" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="5.3" y="6.4" width="4.2" height="3" rx=".8" fill="currentColor"/><rect x="10.8" y="10.6" width="4.2" height="3" rx=".8" fill="currentColor"/><path d="M9.5 8h2v2.6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+    folder:'<path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.7A1.5 1.5 0 0 1 16 16.5H4A1.5 1.5 0 0 1 2.5 15z" fill="none" stroke="currentColor" stroke-width="1.4"/>',
+    file:'<path d="M5 2.8h6.5L15.5 7v10.2H5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.5 2.8V7h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
+    check:'<path d="M4.5 10.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    comment:'<path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4 3v-3H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>',
+    select:'<path d="M5 3l11 7.5-5.2.9 3 5.6-2.1 1.1-3-5.7L5 16z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
+    sticky:'<path d="M3.5 3.5h13v8.5l-4.5 4.5H3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M16.5 12H12v4.5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+    shape:'<rect x="3.5" y="4.5" width="13" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>',
+    arrow:'<path d="M3.5 16.5L15.5 4.5M9 4.5h6.5V11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>',
+    text:'<path d="M4.5 5h11M10 5v11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+    send:'<path d="M3 10l14-6.5-5 14-2.6-5.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>',
+    refresh:'<path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5V7h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+  }[n];
+  return '<svg class="ic" viewBox="0 0 20 20" aria-hidden="true">'+p+'</svg>';
+}
+function badge(n,c){ if(!S.annotate) return ''; used.add(n); return '<span class="anno'+(c?' '+c:'')+'">'+n+'</span>'; }
+
+/* ---------- whiteboard (drawn by the OA editor in the real product) ---------- */
+function board(inst){
+  const s=S.step, after=s>=5, sel=(s===2||s===3);
+  const roomC=s>=2?COLORS[S.color]:COLORS.orange;
+  const nodes=[], arrows=[];
+  nodes.push({x:225,y:30,w:150,h:50,t:'浏览器客户端',c:COLORS.blue});
+  if(!after){
+    nodes.push({x:225,y:140,w:150,h:50,t:'房间服务',c:roomC,fs:s>=2?S.size:16,act:true});
+    arrows.push([300,80,300,140,'WebSocket'],[268,190,185,260],[332,190,415,260]);
+  }else{
+    nodes.push({x:70,y:140,w:140,h:50,t:'大厅服务',c:COLORS.orange,hl:true});
+    nodes.push({x:240,y:147,w:120,h:36,t:'消息队列',c:COLORS.gray,hl:true,rx:18,fs:13});
+    nodes.push({x:390,y:140,w:140,h:50,t:'对局服务',c:COLORS.orange,hl:true});
+    arrows.push([262,80,158,140,'HTTP'],[338,80,442,140,'WebSocket'],[210,165,240,165],[360,165,390,165],[430,190,218,260],[470,190,440,260]);
+  }
+  nodes.push({x:95,y:260,w:150,h:50,t:'主持人 Agent',c:COLORS.purple});
+  nodes.push({x:355,y:260,w:150,h:50,t:'规则引擎',c:COLORS.orange});
+  nodes.push({x:95,y:350,w:150,h:46,t:'剧本与资产库',c:COLORS.green});
+  arrows.push([170,310,170,350]);
+  const mk='ah-'+inst;
+  let g='<svg viewBox="60 20 480 392" role="img" aria-label="跑团系统架构白板"><defs><marker id="'+mk+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8e8e93"/></marker></defs>';
+  arrows.forEach(a=>{
+    g+='<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+a[2]+'" y2="'+a[3]+'" stroke="#8e8e93" stroke-width="1.6" marker-end="url(#'+mk+')"/>';
+    if(a[4]){const mx=(a[0]+a[2])/2,my=(a[1]+a[3])/2,w=a[4].length*8+12;
+      g+='<rect x="'+(mx-w/2)+'" y="'+(my-10)+'" width="'+w+'" height="20" rx="5" fill="#f7f7f9"/><text x="'+mx+'" y="'+my+'" text-anchor="middle" dominant-baseline="central" font-size="13" fill="#6e6e73">'+a[4]+'</text>';}
+  });
+  nodes.forEach(n=>{
+    g+='<g class="node"'+(n.act?' data-action="select"':'')+'>';
+    if(n.hl) g+='<rect x="'+(n.x-5)+'" y="'+(n.y-5)+'" width="'+(n.w+10)+'" height="'+(n.h+10)+'" rx="'+((n.rx||10)+4)+'" fill="none" stroke="#0a84ff" stroke-width="1.3" stroke-dasharray="4 3"/>';
+    g+='<rect x="'+n.x+'" y="'+n.y+'" width="'+n.w+'" height="'+n.h+'" rx="'+(n.rx||10)+'" fill="'+n.c[0]+'" stroke="'+n.c[1]+'" stroke-width="1.6"/>';
+    g+='<text x="'+(n.x+n.w/2)+'" y="'+(n.y+n.h/2)+'" text-anchor="middle" dominant-baseline="central" font-size="'+(n.fs||16)+'" font-weight="500" fill="#1d1d1f">'+n.t+'</text></g>';
+  });
+  if(sel){
+    g+='<rect x="219" y="134" width="162" height="62" rx="4" fill="none" stroke="#0a84ff" stroke-width="1.6"/>';
+    [[219,134],[381,134],[219,196],[381,196]].forEach(p=>{g+='<rect x="'+(p[0]-4)+'" y="'+(p[1]-4)+'" width="8" height="8" rx="1.5" fill="#fff" stroke="#0a84ff" stroke-width="1.5"/>';});
+  }
+  if(s>=4){
+    const px=after?360:381, py=after?143:134, done=after;
+    g+='<g><circle cx="'+px+'" cy="'+py+'" r="11" fill="'+(done?'#1d8048':'#0a84ff')+'" stroke="#fff" stroke-width="2"/><text x="'+px+'" y="'+py+'" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#fff">'+(done?'✓':'1')+'</text></g>';
+  }
+  return g+'</svg>';
+}
+function tools(){
+  const on=S.step===3?'comment':'select';
+  return '<div class="tools">'+['select','sticky','shape','arrow','text','comment'].map(t=>'<span class="'+(t===on?'on':'')+'">'+icon(t)+'</span>').join('')+'</div>';
+}
+function swatches(){
+  return ['red','orange','blue','green'].map(c=>'<button class="swc'+(S.color===c?' on':'')+'" style="--c:'+COLORS[c][1]+'" data-action="color" data-c="'+c+'" aria-label="颜色"></button>').join('');
+}
+const COMMENT='把房间服务拆成大厅和对局两个服务，中间加消息队列。';
+const REPLY='已拆成大厅服务和对局服务，中间加了消息队列。';
+
+/* ---------- Mac ---------- */
+function mac(){
+  return '<div class="m-title"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span><span class="m-title-text">Coda</span></div>'+
+  '<div class="m-body">'+side()+conv()+'<section class="m-right">'+(S.step===1?rm():artifactsMac())+'</section></div>';
+}
+function side(){
+  return '<aside class="m-side"><div class="side-h">项目</div><div class="side-proj">AI 跑团</div><div class="side-item on">架构梳理</div><div class="side-item">资产 SOP</div><div class="side-item">jinchun 场景</div><div class="side-proj">Coda Artifacts</div><div class="side-item">插件开发</div></aside>';
+}
+function conv(){
+  const s=S.step;
+  let m='<div class="msg user"><div class="bubble">把跑团项目的系统架构画成白板，存成 docs/arch.board.json。</div></div>'+
+    '<div class="msg agent"><p>画好了：5 个模块、4 条连线，存在 docs/arch.board.json。</p><button class="filechip" data-action="open">'+icon('board')+'<span><b>arch.board.json</b><small>白板 · 用 Coda Artifacts 打开</small></span></button></div>';
+  if(s>=4) m+=threadCard();
+  if(s>=5){
+    m+='<div class="msg user"><div class="bubble">处理一下白板上的批注</div></div>'+
+      '<div class="msg agent"><p>已按批注把房间服务拆成大厅服务和对局服务，中间加了消息队列，回复写在批注线程里了。</p></div>';
+  }
+  return '<section class="m-conv"><header class="conv-h"><b>架构梳理</b><small>AI 跑团</small></header><div class="conv-body">'+m+'</div><footer class="composer"><div class="input">给 Agent 发消息</div></footer></section>';
+}
+function threadCard(){
+  const done=S.step>=5;
+  return '<div class="tcard">'+badge(5)+
+    '<div class="tc-h">'+icon('comment')+'<b>批注 · 房间服务</b><span class="th-status '+(done?'ok':'warn')+'">'+(done?'已处理':'待读取')+'</span></div>'+
+    '<div class="tc-src">跑团系统架构 · docs/arch.board.json</div>'+
+    '<div class="th-row"><span class="av">你</span><span>'+COMMENT+'</span></div>'+
+    (done?'<div class="th-row"><span class="av ag">A</span><span>'+REPLY+'</span></div>':'')+
+    '<div class="tc-a"><button>回复</button><button data-action="step" data-step="'+(done?5:4)+'">在白板中查看</button></div></div>';
+}
+function rm(){
+  return '<div class="rm-h">'+badge(6)+'<b>资源管理器</b><small>AI_table_theatre</small></div>'+
+  '<div class="rm-tree">'+
+    '<div class="row">▾ '+icon('folder')+' AI_table_theatre</div>'+
+    '<div class="row i1">▸ '+icon('folder')+' apps</div>'+
+    '<div class="row i1">▾ '+icon('folder')+' docs</div>'+
+    '<div class="row i2 sel">'+icon('board')+' arch.board.json</div>'+
+    '<div class="row i2">'+icon('file')+' rules.md</div>'+
+    '<div class="row i1">▸ '+icon('folder')+' asset-sop</div>'+
+    '<div class="row i1">▸ '+icon('folder')+' packages</div>'+
+    '<div class="row i1">'+icon('file')+' README.md</div>'+
+    '<div class="ctx"><div class="ctx-i">打开</div><div class="ctx-i sub">打开方式<span>›</span></div><div class="ctx-sep"></div><div class="ctx-i">在访达中显示</div><div class="ctx-i">复制路径</div></div>'+
+    '<div class="ctx ctx2"><button class="ctx-i hi" data-action="open">'+icon('board')+' Coda Artifacts</button><div class="ctx-i">资源管理器</div></div>'+
+  '</div>';
+}
+function shellMac(){
+  const s=S.step;
+  const st=s===4?'<span class="pill warn">1 条待读取</span>':s>=5?'<span class="pill ok">批注已处理</span>':'';
+  return '<div class="shell">'+badge(1)+
+    '<div class="shell-t">'+icon('board')+'<div><b>跑团系统架构</b><small>docs/arch.board.json</small></div></div>'+
+    '<div class="shell-r"><span class="pill ok">'+badge(4)+icon('check')+'已保存</span>'+st+
+    '<button class="target">'+badge(3)+icon('send')+'架构梳理 ▾</button><button class="more" aria-label="更多">⋯</button></div></div>';
+}
+function artifactsMac(){
+  const s=S.step;
+  let o='';
+  if(s===2){
+    o+='<div class="mini" style="left:132px;top:97px">'+swatches()+'<span class="sep"></span><span class="lbl">字号</span><button class="stp" data-action="size" data-d="-1">−</button><b>'+S.size+'</b><button class="stp" data-action="size" data-d="1">+</button><span class="sep"></span><button class="mini-c" data-action="comment">'+icon('comment')+'批注</button></div>';
+  }
+  if(s===3){
+    o+='<div class="pop" style="left:132px;top:207px;width:266px">'+badge(7)+
+      '<div class="pop-h"><span class="av">你</span><b>批注 · 房间服务</b></div>'+
+      '<div class="pop-text">'+COMMENT+'</div>'+
+      '<div class="pop-send"><span class="switch"></span>发给 Agent</div>'+
+      '<div class="pop-b"><button data-action="step" data-step="2">取消</button><button class="pri" data-action="send">发送</button></div></div>';
+  }
+  if(s>=4){
+    o+='<div class="thread" style="left:12px;bottom:64px;width:286px">'+badge(7)+
+      '<div class="th-row"><span class="av">你</span><span>'+COMMENT+'</span></div>'+
+      (s>=5?'<div class="th-row"><span class="av ag">A</span><span>'+REPLY+'</span></div>':'')+
+      '<span class="th-status '+(s>=5?'ok':'warn')+'">'+(s>=5?'已处理':'待 Agent 读取')+' · 发给 架构梳理</span></div>';
+  }
+  if(s>=5) o+='<div class="toast">'+icon('refresh')+'Agent 改了 3 处，已刷新</div>';
+  return shellMac()+'<div class="canvas">'+badge(2,'in')+'<div class="zoom">100%</div><div class="board-box">'+board('mac')+'</div>'+o+tools()+'</div>';
+}
+
+/* ---------- iPhone ---------- */
+function ios(){
+  return '<div class="i-status"><b>9:41</b><span>▂▄▆ ▮</span></div>'+(S.step===1?iosRM():iosArt())+'<div class="home"></div>';
+}
+function iosRM(){
+  return '<div class="i-nav"><button class="i-back">‹ 返回</button><b>docs</b></div>'+
+  '<div class="i-list">'+
+    '<div class="i-row board">'+icon('board')+'<div><span>arch.board.json</span><small>白板 · 刚刚</small></div></div>'+
+    '<div class="i-row">'+icon('file')+'<div><span>rules.md</span><small>Markdown</small></div></div>'+
+    '<div class="i-row">'+icon('file')+'<div><span>README.md</span><small>Markdown</small></div></div>'+
+    '<div class="dim"></div>'+
+    '<div class="asheet"><div class="grp"><div class="hd">arch.board.json</div>'+
+      '<button class="act" data-action="open">'+badge(6,'il')+'用 Coda Artifacts 打开</button>'+
+      '<button class="act">用资源管理器打开</button></div>'+
+      '<div class="grp"><button class="act cancel">取消</button></div></div>'+
+  '</div>';
+}
+function iosArt(){
+  const s=S.step;
+  const status=s===4?'<small class="warn">'+badge(4,'il')+'已保存 · 1 条待读取</small>':s>=5?'<small>'+badge(4,'il')+'已保存 · 批注已处理</small>':'<small>'+badge(4,'il')+'已保存</small>';
+  let o='';
+  if(s===2){
+    o+='<div class="i-ctx">'+swatches()+'<span class="grow"></span><button class="stp" data-action="size" data-d="-1">−</button><b>'+S.size+'</b><button class="stp" data-action="size" data-d="1">+</button><button class="mini-c" data-action="comment">'+icon('comment')+'批注</button></div>';
+  }
+  if(s===4||s>=5){
+    o+='<div class="i-chip">'+badge(7)+icon('comment')+'<span>1 条批注</span><span class="th-status '+(s>=5?'ok':'warn')+'">'+(s>=5?'已处理':'待 Agent 读取')+'</span></div>';
+  }
+  if(s>=5) o+='<div class="toast">'+icon('refresh')+'Agent 改了 3 处，已刷新</div>';
+  let sheet='';
+  if(s===3){
+    sheet='<div class="dim"></div><div class="sheet"><div class="grab"></div>'+
+      '<div class="pop-h"><span class="av">你</span><b>批注 · 房间服务</b></div>'+
+      '<div class="pop-text">'+COMMENT+'</div>'+
+      '<div class="pop-send"><span class="switch"></span>发给 Agent · 架构梳理</div>'+
+      '<div class="pop-b"><button data-action="step" data-step="2">取消</button><button class="pri" data-action="send">发送</button></div></div>';
+  }
+  return '<div class="i-top">'+badge(1,'in')+'<button class="i-back" aria-label="返回">‹</button><div class="i-title"><b>跑团系统架构</b>'+status+'</div>'+
+    '<button class="i-target">'+badge(3)+icon('send')+'架构梳理 ▾</button><button class="i-more" aria-label="更多">⋯</button></div>'+
+    '<div class="canvas">'+badge(2,'in')+'<div class="board-box">'+board('ios')+'</div>'+o+tools()+sheet+'</div>';
+}
+
+/* ---------- render & events ---------- */
+function render(){
+  used=new Set();
+  document.getElementById('steps').innerHTML=STEPS.map(x=>'<button class="'+(S.step===x[0]?'on':'')+'" data-action="step" data-step="'+x[0]+'">'+x[0]+' '+x[1]+'</button>').join('');
+  document.getElementById('annoBtn').className='pv-anno'+(S.annotate?' on':'');
+  document.getElementById('mac').innerHTML=mac();
+  document.getElementById('ios').innerHTML=ios();
+  const lg=document.getElementById('legend');
+  if(S.annotate){
+    lg.innerHTML='<ol>'+[...used].sort((a,b)=>a-b).map(n=>'<li><span class="n"><span class="anno">'+n+'</span></span><span>'+NOTES[n]+'</span></li>').join('')+'</ol>';
+    lg.classList.add('show');
+  }else{lg.classList.remove('show');lg.innerHTML='';}
+}
+document.addEventListener('click',e=>{
+  const a=e.target.closest('[data-action]'); if(!a) return;
+  const act=a.dataset.action;
+  if(act==='step') S.step=+a.dataset.step;
+  else if(act==='annotate') S.annotate=!S.annotate;
+  else if(act==='open') S.step=2;
+  else if(act==='select') { if(S.step<5) S.step=2; }
+  else if(act==='comment') S.step=3;
+  else if(act==='send') S.step=4;
+  else if(act==='color') S.color=a.dataset.c;
+  else if(act==='size') S.size=Math.max(12,Math.min(22,S.size+(+a.dataset.d)));
+  render();
+});
+function fit(){
+  const w=document.getElementById('macWrap'), m=document.getElementById('mac');
+  const k=Math.min(1,w.clientWidth/960);
+  m.style.transform='scale('+k+')'; w.style.height=(600*k)+'px';
+  const iw=document.getElementById('iosWrap'), ph=document.getElementById('ios');
+  const q=Math.min(1,(iw.clientWidth-24)/340);
+  ph.style.transform='scale('+q+')'; iw.style.height=(700*q+40)+'px';
+}
+new ResizeObserver(fit).observe(document.getElementById('macWrap'));
+new ResizeObserver(fit).observe(document.getElementById('iosWrap'));
+try{const h=new URLSearchParams(location.hash.slice(1));if(h.get('s'))S.step=Math.min(5,Math.max(1,+h.get('s')||1));if(h.get('a'))S.annotate=true;}catch(e){}
+render(); fit();
+</script>
+</body>
+</html>

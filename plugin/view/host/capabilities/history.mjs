@@ -1,0 +1,126 @@
+// history 能力：接插件模块的版本（docs/module-api.md 第 12 节），形状照 OA 契约（HistoryCapability），编辑器的版本面板和预览直接用。
+// - 列出（POST /files/<编号>/history）：默认只列这一页的会话的版本，可以切到这个文件的全部版本（setScope），切换后通知面板重新列出。
+//   scope、setScope 也在 capability 上（OA 契约之外，我们加的可选成员），编辑器的版本面板据此显示「本会话 / 全部」切换。
+//   每条的 n 是模块列表上的 version（这一条最后一批的版本号），读它就是这一条之后的白板；最新的一条带 current。
+// - 作者：OA 只有 person、agent、system（system 显示成「Original」）。这一页的会话里的人是 owner（面板显示「You」），
+//   别的会话的人、agent 名字里注明；外部改动（直接改文件）照 OA 的说法算 agent（「磁盘上的改动」），名字是「外部改动」。
+// - 路径照 OA 的版本历史写成 db/<集合>/<文档>（db/elements/<id>、db/board/meta）。
+// - 读某一版（files、read）：一次取整版（GET /files/<编号>/history/<版本>），按版本缓存最近几版，预览逐个文档 read 时不再请求。
+// - diff：列表上包含这一版的那一条之前、这一版之后的同一文档（POST …/history/diff），JSON 缩进两格，面板按行比较。
+// - 恢复（POST …/history/restore）：经模块写进缓冲层，记为 person 和这一页的会话，打开这个文件的页面都会收到改动；可以只恢复部分路径
+//   （编辑器的「恢复选中元素」就是带 paths 的恢复，版本里记上 restoredFrom）。
+// - onChange：事件流里来了改动（谁改的都算），或 db 经请求取到快照（启动、续不上时），停手 NOTIFY_MS 后通知一次（{ n: null }），面板重新列出；连续改动时每来一条就重新计时。
+// - notices、note：不支持（列表里没有提醒，note 以 unavailable 失败）。
+import { ArtifactError } from '../errors.mjs';
+import { call } from '../service.mjs';
+
+const PREFIX = 'db/';
+const CODES = { invalid: 'invalid', not_found: 'not_found', conflict: 'conflict' };
+const KEEP_VERSIONS = 4; // 缓存最近几版的内容
+const NOTIFY_MS = 250; // 停手多久后通知面板重新列出（模块每次列出都要读一遍 ops.jsonl）
+
+const failed = (error) => Promise.reject(new ArtifactError(CODES[error.code] ?? 'unavailable', error.message, error.paths));
+const text = (data) => (data === null ? null : JSON.stringify(data, null, 2));
+const docOf = (path) => (path.startsWith(PREFIX) ? path.slice(PREFIX.length) : path);
+
+/** 模块列表上一条的作者 → OA 的 HistoryAuthor。`session`：这一页的会话。 */
+export function authorOf({ actor, session: by }, session) {
+  if (actor === 'external') return { kind: 'agent', id: 'external', name: '外部改动' };
+  const other = by !== session;
+  if (actor === 'agent') return { kind: 'agent', id: `agent:${by}`, name: other ? 'Agent（别的会话）' : 'Agent' };
+  return other ? { kind: 'person', id: `person:${by}`, name: '我（别的会话）' } : { kind: 'person', id: 'owner', name: '我' };
+}
+
+/**
+ * `id`：/open 回答的文件编号；`session`：这一页的会话。
+ * 回答 { capability, take(event), scope(), setScope(scope), close() }：take 收 db.mjs 交来的事件流事件；
+ * scope 为 'session'（默认，只列这个会话的版本）或 'all'；close 停掉排着的通知（单元测试用）。
+ */
+export function connectHistory({ id, session }) {
+  const base = `files/files/${id}/history`;
+  const listeners = new Set();
+  const versions = new Map(); // 版本号 → Promise<{ documents, hashes }>
+  let scope = 'session';
+  let timer = null;
+
+  const notify = () => {
+    clearTimeout(timer);
+    timer = null;
+    for (const listener of listeners) listener({ n: null });
+  };
+  const version = (n) => {
+    if (!versions.has(n)) {
+      const loading = call(`${base}/${n}`);
+      versions.set(n, loading);
+      loading.catch(() => versions.get(n) === loading && versions.delete(n));
+      if (versions.size > KEEP_VERSIONS) versions.delete(versions.keys().next().value);
+    }
+    return versions.get(n).catch(failed);
+  };
+
+  const capability = {
+    async list() {
+      const { current, versions: listed } = await call(base, { session, scope }).catch(failed);
+      return {
+        versions: listed.map((one) => ({
+          n: one.version,
+          first: one.first,
+          at: one.at,
+          author: authorOf(one, session),
+          files: one.changes.map(({ path, op }) => ({ path: PREFIX + path, op })),
+          ...(one.restoredFrom ? { restoredFrom: one.restoredFrom } : {}),
+          ...(one.version === current ? { current: true } : {}),
+        })),
+        notices: [],
+        canRestore: true,
+      };
+    },
+    async files(n) {
+      const { documents, hashes } = await version(n);
+      return Object.fromEntries(Object.keys(documents).map((path) => [PREFIX + path, { sha256: hashes[path], size: new TextEncoder().encode(text(documents[path])).length }]));
+    },
+    async read(n, path) {
+      const { documents } = await version(n);
+      const data = documents[docOf(path)];
+      if (data === undefined) throw new ArtifactError('not_found', `版本 ${n} 里没有 ${path}`);
+      return text(data);
+    },
+    async readBytes(n, path) {
+      return new TextEncoder().encode(await capability.read(n, path));
+    },
+    async diff(n, path) {
+      const { op, before, after } = await call(`${base}/diff`, { version: n, path: docOf(path) }).catch(failed);
+      return { path, n, op, before: text(before), after: text(after) };
+    },
+    async restore(n, paths) {
+      const answer = await call(`${base}/restore`, { session, version: n, ...(paths ? { paths: paths.map(docOf) } : {}) }).catch(failed);
+      return { version: answer.version, changed: answer.changed.map((path) => PREFIX + path) };
+    },
+    dismissNotice: async () => {},
+    note: () => Promise.reject(new ArtifactError('unavailable', '不支持版本备注')),
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    scope: () => scope,
+    setScope(next) {
+      if (next !== 'session' && next !== 'all') throw new ArtifactError('invalid', `不认识的版本范围：${next}`);
+      scope = next;
+      notify();
+    },
+  };
+
+  return {
+    capability,
+    take(event) {
+      if (event.type !== 'change' && event.type !== 'snapshot') return;
+      clearTimeout(timer);
+      timer = setTimeout(notify, NOTIFY_MS);
+    },
+    scope: () => scope,
+    setScope: (next) => capability.setScope(next),
+    close() {
+      clearTimeout(timer);
+    },
+  };
+}

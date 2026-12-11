@@ -1,0 +1,131 @@
+// 文件登记：文件身份是「检出目录 + 相对路径」，文件编号由它派生（同一份文件总是同一个编号）。
+// 状态目录下每个文件一个 files/<文件编号>/：meta.json（项目、检出目录、相对路径、当前内容哈希）、ops.jsonl、snapshots/；
+// comments.json、deliveries.jsonl 由后面的块加。
+// 打开时只认两种路径：扩展名是 .board.json，且（解开链接后）在会话的工作目录之内；工作目录经 coda/thread@1 的 workspace 查询取得。
+// 登记之后的读写只认文件编号。
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { BufferError } from './errors.mjs';
+import { boardFormat } from './formats/board.mjs';
+import { formatOf } from './formats/index.mjs';
+
+// 认不认这个文件由格式登记处（formats/index.mjs 的 formatOf）定。BOARD_EXTENSION 只给还按扩展名找白板的 boards.mjs 用。
+export const BOARD_EXTENSION = boardFormat.extensions[0];
+const FILE_ID = /^[0-9a-f]{24}$/;
+
+const inside = (root, path) => {
+  const rel = relative(root, path);
+  return !isAbsolute(rel) && rel.split(sep)[0] !== '..';
+};
+
+export const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+export const fileDir = (state, id) => join(state, 'files', id);
+
+/** `path` 的临时文件：同目录、`<文件名>.<12 位十六进制>.tmp`。进程意外退出留下的，下次载入时按 isTempOf 认出删掉。 */
+export const tempPathOf = (path) => `${path}.${randomBytes(6).toString('hex')}.tmp`;
+export const isTempOf = (name, base) => name.length === base.length + 17 && name.startsWith(`${base}.`) && /^\.[0-9a-f]{12}\.tmp$/.test(name.slice(base.length));
+
+/** 先写同目录的临时文件再改名：任何时候读到的都是完整的旧文件或新文件。 */
+export async function writeAtomic(path, text) {
+  const temp = tempPathOf(path);
+  try {
+    await writeFile(temp, text);
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+/** 会话的工作目录（realpath）和所在项目；没有可用的工作目录时抛 no_workspace。 */
+export async function workspaceOf(coda, session) {
+  let detail;
+  try {
+    detail = await coda.query({ kind: 'coda/thread@1', id: session }, 'workspace', {});
+  } catch (error) {
+    throw new BufferError('unavailable', `查不到会话的工作目录：${error?.message ?? error}`);
+  }
+  if (detail?.state !== 'ready' || typeof detail.path !== 'string' || !detail.path) throw new BufferError('no_workspace', '会话没有可用的工作目录');
+  try {
+    return { checkout: await realpath(detail.path), project: detail.project ?? null };
+  } catch {
+    throw new BufferError('no_workspace', '会话的工作目录已不在');
+  }
+}
+
+/**
+ * 校验并登记一个文件。`path` 是绝对路径或相对会话工作目录的路径。
+ * 回答 { id, project, checkout, path（相对检出目录）, hash }（hash 是登记过的上次内容哈希，没有为 null）。
+ */
+export async function registerFile(coda, state, { session, path }) {
+  if (typeof session !== 'string' || !session) throw new BufferError('invalid', '要给出会话');
+  if (typeof path !== 'string' || !path) throw new BufferError('invalid', '要给出文件路径');
+  formatOf(path);
+  const { checkout, project } = await workspaceOf(coda, session);
+  let real;
+  try {
+    real = await realpath(isAbsolute(path) ? path : join(checkout, path));
+  } catch {
+    throw new BufferError('not_found', `文件不存在：${path}`);
+  }
+  const rel = relative(checkout, real);
+  if (rel === '' || !inside(checkout, real)) throw new BufferError('outside_workspace', '文件不在会话的工作目录之内');
+  formatOf(real);
+  if (!(await stat(real)).isFile()) throw new BufferError('not_found', `不是文件：${path}`);
+  const id = fileIdOf(checkout, rel);
+  const previous = await readMeta(state, id).catch(() => null);
+  const meta = { id, project, checkout, path: rel, hash: previous?.hash ?? null };
+  await mkdir(join(fileDir(state, id), 'snapshots'), { recursive: true });
+  await writeMeta(state, meta);
+  return meta;
+}
+
+const fileIdOf = (checkout, rel) => sha256(`${checkout}\0${rel}`).slice(0, 24);
+
+/**
+ * 只读历史用：按调用会话的工作目录和路径找登记过的文件，不要求文件还在（删掉了也能读它的版本）。
+ * 规则同 registerFile：扩展名、在工作目录之内；文件还在时解开链接，不在时按字面。回答登记信息，没登记过抛 not_found。
+ */
+export async function registeredFile(coda, state, { session, path }) {
+  formatOf(path);
+  const { checkout } = await workspaceOf(coda, session);
+  const absolute = isAbsolute(path) ? path : join(checkout, path);
+  const real = await realpath(absolute).catch(() => absolute);
+  const rel = relative(checkout, real);
+  if (rel === '' || !inside(checkout, real)) throw new BufferError('outside_workspace', '文件不在会话的工作目录之内');
+  const meta = await readMeta(state, fileIdOf(checkout, rel)).catch(() => Promise.reject(new BufferError('not_found', `没有 ${path} 的版本记录`)));
+  if (meta.checkout !== checkout) throw new BufferError('not_found', `没有 ${path} 的版本记录`);
+  return meta;
+}
+
+/** 登记过的文件；编号不合法或没登记过抛 not_found。 */
+export async function readMeta(state, id) {
+  if (typeof id !== 'string' || !FILE_ID.test(id)) throw new BufferError('not_found', '没有这个文件编号');
+  try {
+    return JSON.parse(await readFile(join(fileDir(state, id), 'meta.json'), 'utf8'));
+  } catch {
+    throw new BufferError('not_found', '没有这个文件编号');
+  }
+}
+
+export const writeMeta = (state, meta) => writeAtomic(join(fileDir(state, meta.id), 'meta.json'), JSON.stringify(meta, null, 2) + '\n');
+
+/**
+ * 每次读写文件前重新核对：登记时的检出目录（真实路径）还是它自己，文件所在目录、文件本身（在的话）解开链接后仍在它之内。
+ * 登记后有人把上级目录换成指向别处的链接，这里就拒绝（outside_workspace）；目录不在了抛 not_found。
+ */
+export async function confine(meta) {
+  const absolute = join(meta.checkout, meta.path);
+  let root, dir;
+  try {
+    root = await realpath(meta.checkout);
+    dir = await realpath(dirname(absolute));
+  } catch {
+    throw new BufferError('not_found', `文件所在目录不在了：${meta.path}`);
+  }
+  const file = await realpath(absolute).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (root !== meta.checkout || !inside(root, dir) || (file !== null && !inside(root, file))) {
+    throw new BufferError('outside_workspace', '文件已不在登记时的工作目录之内（目录被换成了链接？），拒绝读写');
+  }
+}

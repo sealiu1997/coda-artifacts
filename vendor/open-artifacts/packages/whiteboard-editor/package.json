@@ -1,0 +1,20 @@
+{
+  "name": "@openartifactsai/whiteboard-editor",
+  "version": "0.26.3",
+  "private": true,
+  "type": "module",
+  "description": "The Whiteboard artifact editor: an infinite board of notes, shapes, arrows, ink, images, tables, stickers and embeds, with comments and agent requests (Coda Artifacts: multiplayer, timer and exports trimmed).",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@openartifactsai/canvas-engine": "0.26.3",
+    "@openartifactsai/editor-kit": "0.26.3",
+    "@openartifactsai/export-kit": "0.26.3",
+    "@openartifactsai/runtime": "0.26.3",
+    "@openartifactsai/ui": "0.26.3",
+    "@openartifactsai/whiteboard-core": "0.26.3"
+  },
+  "license": "Apache-2.0"
+}

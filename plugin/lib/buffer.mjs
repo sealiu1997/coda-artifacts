@@ -1,0 +1,921 @@
+// 缓冲层：白板文件在模块内存里的 db 文档、改动记录、写回、外部改动合并和实时事件。接口与事件格式见 docs/module-api.md。
+//
+// - 懒加载：open 或第一次按编号调用时才读文件；没有事件连接、也没有调用，过 idleMs 后先写回再释放（还有写不回的改动时不释放）。
+// - 恢复：ops.jsonl 是预写日志。每次写回成功后记一个写回标记（写出的字节的 sha256、版本号）；载入时标记之后还有记上的批，
+//   就是提交了却没写回（插件宿主重启时模块没有关停的机会），按 recover 的规则补写。没有另外的恢复文件。
+// - 改动：一批 set / update（RFC 7396 合并）/ delete，ifMatch 是文档的 sha256（null：必须不存在），整批要么全成要么全不成；
+//   和写回、合并排在同一队里：先核对，再写进 ops.jsonl（写不进就整批失败），然后才改内存、推 change 事件，停手 writeDelayMs 后写回。
+// - 每次读写文件前都重新核对真实路径仍在登记时的工作目录之内（files.mjs 的 confine）。
+// - 写回：先写同目录的临时文件，改名前再读一次文件，哈希不是上次已知的（外部先改了）就放弃这次、先合并；
+//   改名成功后记下写出内容的哈希，监听到的就是它时认出是自己写的。
+// - 外部改动：直接监听文件本身，被替换（改名、删了重建）后按 inode 认出、重新挂到新文件上；另外监听所在目录兜底（文件暂时不在时靠它重新挂上）。
+//   不能只靠目录监听：macOS 上 Node（libuv）的目录监听一个进程共用一条 FSEvents 事件流，每增减一个目录监听就整条重建，
+//   重建间隙里的事件会丢，新加的监听也要过一会儿才生效；文件监听走 kqueue，没有这个问题。
+//   挂上监听、过一轮事件循环（确实生效）之后，用 stat（inode、大小、修改时间）和上次读文件时的比一次，变了才读，
+//   补上「读文件到监听生效」之间的改动；视图连接、agent 读时也这样核对一次。不轮询。
+//   内容哈希不是上次已知的就重新载入，按文档和 base（上次与磁盘一致时的文档）三方比较：只外部改了的用外部的，只内存改了的留内存的，两边都改了以文件为准并记一条冲突。
+//   文件读不了（JSON 坏了、格式不对、被删了）时保留内存、暂停写回，推 status 事件，等它恢复。
+// - 版本（history.mjs）：改了进文件的文档的批、外部改动的合并、载入时文件和记录不一样（载入版本，身份外部）各是一个版本，
+//   都记进 ops.jsonl，每行带 v（版本号）、b（批编号）、i、n（提交边界）。版本号只在整批记上之后才前进，不会跑在日志前面；
+//   记录读不了时白板照样能打开（报 log_failed，改动拒收），之后每次记录前再试着读。每 CHECKPOINT_EVERY 个版本存一份快照（缓存）。
+// - 以磁盘为准的核对：恢复和 agent 的写（checkDisk）在同一个队列任务里先读一次文件，和上次已知的不一样就先按外部改动合并，
+//   再核对 current、ifMatch；文件读不了就以对应的问题码失败，什么也不写。
+import { statSync, watch } from 'node:fs';
+import { open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { BufferError } from './errors.mjs';
+import { confine, fileDir, isTempOf, readMeta, registerFile, sha256, tempPathOf, writeMeta } from './files.mjs';
+import { formatOf } from './formats/index.mjs';
+import { append as appendLines } from './jsonl.mjs';
+import { CHECKPOINT_EVERY, WRITTEN, changedPaths, checkVersion, compactStateAt, readHistory, stateAt, writeSnapshot } from './history.mjs';
+import { blobStore, compact } from './blobs.mjs';
+
+const HASH = /^[0-9a-f]{64}$/;
+const MAX_WRITES = 500;
+const KEEP_RECEIPTS = 200; // 每个文件记住最近多少批写的写入编号和回执
+export const ORPHAN_TEMP_MS = 60_000; // 载入时清理的孤儿临时文件至少多久没动过
+const ACTORS = new Set(['person', 'agent']);
+
+export const documentHash = (data) => (data === null || data === undefined ? null : sha256(JSON.stringify(data)));
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+// 文件的 stat 指纹：inode、大小、修改时间（纳秒）。替换会换 inode，就地写会改修改时间。
+const statKey = (stats) => `${stats.ino}:${stats.size}:${stats.mtimeNs}`;
+const MISSING = 'missing';
+
+// 读文件，同时回答读之前的 stat 指纹（文件不在：text 为 null）。指纹取在读之前，读到的内容不会比它旧，
+// 所以之后 stat 还是这个指纹，就说明读过之后文件没变过。
+async function readWithKey(path) {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { text: null, key: MISSING };
+    throw error;
+  }
+  try {
+    const key = statKey(await handle.stat({ bigint: true }));
+    return { text: await handle.readFile('utf8'), key };
+  } finally {
+    await handle.close();
+  }
+}
+const problemOf = (error, fallback) => ({ code: error.code === 'not_found' ? 'missing' : error instanceof BufferError ? error.code : fallback, message: error.message });
+
+/** RFC 7396：对象合并，数组和标量替换，null 删除键。 */
+export function mergePatch(target, patch) {
+  if (!isObject(patch)) return patch;
+  const result = isObject(target) ? { ...target } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete result[key];
+    else result[key] = mergePatch(result[key], value);
+  }
+  return result;
+}
+
+function checkWrites(writes, format) {
+  if (!Array.isArray(writes)) throw new BufferError('invalid', 'writes 应为数组');
+  if (writes.length > MAX_WRITES) throw new BufferError('invalid', `一批最多 ${MAX_WRITES} 条`);
+  for (const write of writes) {
+    if (!isObject(write) || !['set', 'update', 'delete'].includes(write.op)) throw new BufferError('invalid', `不认识的写法：${write?.op}`);
+    if (!format.isPath(write.path)) throw new BufferError('invalid', `不合法的文档路径：${write.path}`);
+    if (write.op === 'set' && !isObject(write.data)) throw new BufferError('invalid', `${write.path}：set 的 data 应为对象`);
+    if (write.op === 'update' && !isObject(write.patch)) throw new BufferError('invalid', `${write.path}：update 的 patch 应为对象`);
+    if (write.ifMatch !== undefined && write.ifMatch !== null && !HASH.test(write.ifMatch)) throw new BufferError('invalid', `${write.path}：ifMatch 应为小写 sha256 或 null`);
+  }
+}
+
+/**
+ * `state`：插件状态目录。时长都可配置，测试里用短值：
+ * writeDelayMs 停手多久写回，idleMs 空闲多久释放，heartbeatMs 事件流的心跳间隔，watchDelayMs 监听到变化后等多久再读，
+ * keepEvents 每个文件留多少条事件供重连补发。
+ */
+export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60_000, heartbeatMs = 10_000, watchDelayMs = 50, keepEvents = 1000 }) {
+  const loaded = new Map(); // 文件编号 → Promise<Board>
+  const releaseListeners = new Set(); // 文件释放（空闲或关闭）时调用：listener(文件编号)
+  let closing = null; // close() 的那一次结果；有了它，所有入口一律 unavailable
+  const unavailable = () => new BufferError('unavailable', '缓冲层已关闭');
+  // 入口：关闭后直接拒绝，不进登记、载入等任何逻辑。
+  const live = (fn) => async (...args) => {
+    if (closing) throw unavailable();
+    return fn(...args);
+  };
+
+  // 载入中的、已载入的都复用；拿到时它刚好被释放了就重新载入。
+  async function board(id) {
+    for (;;) {
+      if (closing) throw unavailable();
+      if (!loaded.has(id)) {
+        const loading = load(id);
+        loaded.set(id, loading);
+        loading.catch(() => loaded.get(id) === loading && loaded.delete(id));
+      }
+      const loading = loaded.get(id);
+      const one = await loading;
+      if (loaded.get(id) === loading) {
+        one.touch();
+        return one;
+      }
+    }
+  }
+
+  async function load(id) {
+    const meta = await readMeta(state, id);
+    await confine(meta);
+    const absolute = join(meta.checkout, meta.path);
+    const dir = dirname(absolute);
+    const name = basename(absolute);
+    // 进程在写临时文件和改名之间退出留下的临时文件：原文件没被动过，删掉即可。只删名字完全是这个文件的临时文件格式、
+    // 而且超过 ORPHAN_TEMP_MS 没动过的（写临时文件到改名只要几毫秒；新的可能是别的进程正在写回）。别的文件一概不碰。
+    for (const entry of await readdir(dir).catch(() => [])) {
+      if (!isTempOf(entry, name)) continue;
+      const temp = join(dir, entry);
+      const info = await stat(temp).catch(() => null);
+      if (info?.isFile() && Date.now() - info.mtimeMs > ORPHAN_TEMP_MS) await rm(temp, { force: true });
+    }
+    const { text, key } = await readWithKey(absolute);
+    if (text === null) throw new BufferError('not_found', `文件不存在：${meta.path}`);
+    const format = formatOf(meta.path);
+    const parsed = format.parse(text);
+    const one = new Board({ meta, format, absolute, dir, name, parsed, hash: sha256(text) });
+    one.seenKey = key;
+    await one.recover(text);
+    if (meta.hash !== one.diskHash) await writeMeta(state, { ...meta, hash: one.diskHash });
+    one.watch();
+    return one;
+  }
+
+  class Board {
+    constructor({ meta, format, absolute, dir, name, parsed, hash }) {
+      Object.assign(this, { meta, format, absolute, dir, name });
+      this.documents = new Map(parsed.documents);
+      this.base = parsed.documents; // 上次与磁盘一致时的文档
+      this.context = parsed.context; // 格式要原样带回文件的东西（白板：文件里的 url）
+      this.diskHash = hash; // 上次载入或自己写出的内容哈希
+      this.dirty = new Set(); // 内存里改了、还没写回的路径
+      this.problem = null; // 文件读不了或写不了时的 { code, message }
+      this.epoch = randomBytes(8).toString('hex');
+      this.seq = 0;
+      this.events = [];
+      this.clients = new Set(); // 订阅：{ client, heartbeat }
+      this.closed = false;
+      this.unlogged = []; // 外部改动和冲突里还没记进 ops.jsonl 的（日志写不进时留着，下次先补记）
+      this.uses = 0; // 调用、连接、断开的计数：空闲计时到点时它变了，说明期间又被用过
+      this.queue = Promise.resolve(); // 改动、写回和外部改动的合并排成一队
+      this.receipts = new Map(); // 写入编号 → 这批写的结果（Promise）：同一编号重放时交回它，不再执行
+      this.version = null; // 记进 ops.jsonl 的最新版本号；版本记录还没读出来（读不了）时为 null
+      this.checkpoint = 0; // 最近一份快照的版本号
+      this.lastMark = null; // 最后一个写回标记 { hash, v }
+      this.seenKey = null; // 上次读文件（或自己写出）时的 stat 指纹
+      this.fileWatcher = null; // 文件本身的监听；文件不在（或不是普通文件）时为 null，等目录监听重新挂上
+      this.watchedIno = null; // 文件监听挂在哪个 inode 上
+      this.armed = Promise.resolve(); // 最近一次挂上的文件监听确实生效时落定
+      this.needRead = false; // 计时到点时要不要直接读（文件本身有事件），否则只用 stat 核对
+    }
+
+    /**
+     * 载入时以 ops.jsonl 为预写日志恢复（docs/module-api.md 第 6 节「恢复」）。`text` 是刚读到的文件。
+     * 最后一个写回标记 M（{ hash, v }）之后还有记上的批（head > M.v），就是提交了却没写回（进程退出时没有关停的机会）：
+     * - 文件的字节就是 M 写出的那份（a：追加了批、没写回；c：写回暂停期间记的批）：以文件为底，重放 M.v 之后改过的文档，
+     *   走正常的写回（超限照旧暂停，不写）。这些批本来就是版本，不再记版本。
+     * - 文件不是 M 写出的那份：内存取最新版本、底取 M.v 那一版，按外部改动的规则合并（reconcile）。
+     *   文件已经是最新版本（b：改名成功、标记没记上）时合不出差别，只补标记；外部又改过（d）就按元素合并，外部那部分记一批。
+     * - 那两版读不了（f：引用的 blob 不在或对不上）：放弃恢复，以磁盘为准；不记载入版本（会把没写回的批撤掉），只记一行说明。
+     *   那些批留在历史里，还能从版本面板恢复。
+     * 没有标记（旧的记录）或标记之后没有批：照旧（catchUp，文件和记录不一样就记载入版本），内存和文件一致时补一个标记。
+     * 只有 a、c、d 会写用户的文件，而且都走 writeBack。文件不在时（e）载入本来就失败，不重建文件。
+     */
+    async recover(text) {
+      let history;
+      try {
+        history = await readHistory(state, this.id);
+      } catch {
+        return this.catchUp(); // 记录读不了：照旧打开，报 log_failed
+      }
+      const mark = history.written;
+      this.lastMark = mark;
+      // 标记之后有外部的批：标记之后我们见过文件是别的样子，现在的样子可能是被人还原回去的（git checkout 等），
+      // 不能当成没写回来重放。以磁盘为准，照旧载入（不写文件）；混在里面的没写回的批不恢复，留在历史里。
+      const externalAfter = mark !== null && history.versions.some((version) => version.v > mark.v && version.actor === 'external');
+      if (mark === null || history.head <= mark.v || externalAfter) {
+        await this.catchUp();
+        return this.markIfSynced();
+      }
+      let latest;
+      let written;
+      try {
+        [latest, written] = await Promise.all([stateAt(state, this.id, history.head, history), stateAt(state, this.id, mark.v, history)]);
+      } catch (error) {
+        this.adopt(history);
+        this.unlogged.push({ type: 'recovery_skipped', actor: null, session: null, head: history.head, written: mark.v, message: error.message });
+        await this.retryLog();
+        return this.setProblem(this.logProblem());
+      }
+      this.adopt(history);
+      const pending = changedPaths(written, latest);
+      if (this.diskHash === mark.hash) {
+        for (const path of pending) {
+          if (latest.has(path)) this.documents.set(path, latest.get(path));
+          else this.documents.delete(path);
+          this.dirty.add(path);
+        }
+        return this.writeBack();
+      }
+      for (const path of [...this.documents.keys()]) if (this.format.isPersisted(path)) this.documents.delete(path);
+      for (const [path, data] of latest) this.documents.set(path, data);
+      this.base = written;
+      this.diskHash = mark.hash;
+      this.dirty = new Set(pending);
+      await this.reconcile(text, { load: true });
+      if (this.dirty.size > 0) return this.writeBack();
+    }
+
+    // 恢复时直接用读出的版本记录（不再和文件比较记载入版本）。
+    adopt(history) {
+      this.version = history.head;
+      this.checkpoint = history.snapshots.at(-1) ?? 0;
+    }
+
+    // 写回标记：内存和文件一致、版本记录也跟上了（没有没写回的改动、没有没记上的记录），而最后一个标记不是现在的样子，就记一个
+    // （文件的字节的 sha256、现在的版本号）。写回成功后、合并外部改动后、载入时都调。记不上不要紧，下次再记；
+    // 载入时按「文件不是最后写出的那份」处理（recover）。
+    async markIfSynced() {
+      if (this.version === null || this.dirty.size > 0 || this.unlogged.length > 0 || this.problem !== null) return;
+      if (this.lastMark?.hash === this.diskHash && this.lastMark.v === this.version) return;
+      const mark = { hash: this.diskHash, v: this.version };
+      try {
+        await this.record([{ type: WRITTEN, ...mark }]);
+        this.lastMark = mark;
+      } catch {
+        // 下次再记
+      }
+    }
+
+    // 载入时：读出版本记录，记录重放出的白板和现在的不一样（第一次载入、没载入期间文件被改过）就记一个载入版本。
+    // 读不了也照样打开：报 log_failed，之后每次记录前再试。
+    async catchUp() {
+      try {
+        await this.ensureHistory();
+      } catch {
+        // 留到下次记录前
+      }
+      await this.retryLog();
+      this.setProblem(this.logProblem());
+    }
+
+    // 版本记录还没读出来时读一次。和记录重放出的不一样的部分作为载入版本（外部的一批）排进待记队列，
+    // 读不了期间排着的外部改动（没有版本号）都含在这一批里。读不了就抛出。
+    async ensureHistory() {
+      if (this.version !== null) return;
+      const history = await readHistory(state, this.id);
+      // 在内存里的样子上比（大字段只比哈希，不读 blob：blob 丢了也不妨碍打开）。
+      const recorded = await compactStateAt(state, this.id, history.head, history);
+      const current = this.persisted(this.documents);
+      const compared = new Map([...current].map(([path, data]) => [path, compact(data)]));
+      this.version = history.head;
+      this.checkpoint = history.snapshots.at(-1) ?? 0;
+      const at = new Date().toISOString();
+      const entries = changedPaths(recorded, compared).map((path) => ({
+        at, actor: 'external', session: null, load: true, op: current.has(path) ? 'set' : 'delete', path, id: this.format.entityId(path),
+        before: recorded.get(path) ?? null, after: current.get(path) ?? null,
+      }));
+      this.unlogged = [...this.stamp(entries), ...this.unlogged.filter((entry) => entry.type !== undefined)];
+    }
+
+    // 给一批的行编上版本号和提交边界：v 接在已记上的和排着的之后，b 是这一批的编号，i、n 是行序号和行数。
+    stamp(entries, extra = {}) {
+      if (entries.length === 0) return entries;
+      const v = Math.max(this.version, ...this.unlogged.map((entry) => entry.v ?? 0)) + 1;
+      const b = randomBytes(6).toString('hex');
+      return entries.map((entry, i) => ({ ...entry, ...extra, v, b, i, n: entries.length }));
+    }
+
+    // 每 CHECKPOINT_EVERY 个版本存一份快照，读旧版本时不用从头重放。只在内存正好是已记上的最新版本时存；存不上不要紧，下次再存。
+    async checkpointIfDue() {
+      if (this.version === null || this.unlogged.length > 0 || this.version - this.checkpoint < CHECKPOINT_EVERY) return;
+      try {
+        await writeSnapshot(state, this.id, { v: this.version, documents: this.persisted(this.documents) });
+        this.checkpoint = this.version;
+      } catch {
+        // 下一个版本再试
+      }
+    }
+
+    get id() {
+      return this.meta.id;
+    }
+
+    // 只留进文件的文档。
+    persisted(documents) {
+      return new Map([...documents].filter(([path]) => this.format.isPersisted(path)));
+    }
+
+    // 有调用：重新计空闲；有连接时不计。
+    touch() {
+      const use = ++this.uses;
+      clearTimeout(this.idleTimer);
+      if (this.clients.size === 0) this.idleTimer = setTimeout(() => this.enqueue(() => this.release(use)), idleMs);
+    }
+
+    enqueue(task) {
+      const next = this.queue.then(() => (this.closed ? Promise.reject(new BufferError('unavailable', '文件已释放')) : task()));
+      this.queue = next.catch(() => {});
+      return next;
+    }
+
+    // 监听文件本身（主），再监听所在目录（兜底：文件暂时不在时等它回来；事件丢了也有下一个事件补核对）。
+    // 挂上之后核对一次：补上载入时读文件到监听生效之间的改动。
+    watch() {
+      // 目录这一路只用 stat 核对：文件本身的事件已经直接读过，指纹没变就不再读；报的是别的文件、目录本身（事件合并后可能报成它）也一样。
+      this.dirWatcher = watch(this.dir, () => {
+        this.rearmIfReplaced();
+        this.scheduleSync(false);
+      });
+      this.dirWatcher.on('error', () => {});
+      this.armFile();
+      this.scheduleSync(false);
+    }
+
+    // 挂上文件监听（先摘掉旧的）。不在或不是普通文件（比如被换成目录）就不挂，等目录监听或下一次核对。
+    // kqueue 的监听在下一轮事件循环才真正生效：armed 在两轮 setImmediate 之后落定，读文件、核对前先等它。
+    armFile() {
+      this.fileWatcher?.close();
+      this.fileWatcher = null;
+      this.watchedIno = null;
+      if (this.closed) return;
+      let watcher;
+      let ino;
+      try {
+        const stats = statSync(this.absolute, { bigint: true });
+        if (!stats.isFile()) return;
+        ino = stats.ino;
+        watcher = watch(this.absolute, () => {
+          if (this.fileWatcher === watcher) this.rearmIfReplaced();
+          this.scheduleSync(true);
+        });
+      } catch {
+        return; // 正好不在（先删后建的间隙）
+      }
+      this.watchedIno = ino;
+      watcher.on('error', () => {
+        if (this.fileWatcher !== watcher) return;
+        watcher.close();
+        this.fileWatcher = null;
+        this.scheduleSync(false);
+      });
+      this.fileWatcher = watcher;
+      this.armed = new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    }
+
+    // 监听到变化后等 watchDelayMs 再核对（期间的事件只核对一次）：`read` 为真时直接读，否则先比 stat。
+    // 已经排定时只并入 `read`，不往后推：同目录别的文件不停有事件时，这个文件的核对照样按时做。
+    scheduleSync(read) {
+      if (this.closed) return;
+      this.needRead ||= read;
+      if (this.watchTimer) return;
+      this.watchTimer = setTimeout(() => {
+        this.watchTimer = null;
+        const direct = this.needRead;
+        this.needRead = false;
+        this.enqueue(() => (direct ? this.syncFromDisk() : this.verifyDisk())).catch(() => {});
+      }, watchDelayMs);
+    }
+
+    // 路径上已经不是监听着的那个文件（被替换、删掉）就重新挂。按 inode 判断，不看事件类型：
+    // 就地写紧跟着替换时 kqueue 把两次合成一个事件，带 extend、attrib 时报成 change 而不是 rename。
+    rearmIfReplaced() {
+      let ino = null;
+      try {
+        const stats = statSync(this.absolute, { bigint: true });
+        if (stats.isFile()) ino = stats.ino;
+      } catch {
+        // 不在了
+      }
+      if (this.fileWatcher === null || ino !== this.watchedIno) this.armFile();
+    }
+
+    // 文件监听没挂上（文件之前不在）或挂在旧文件上就重新挂，并等它生效：之后的改动都有事件。
+    async ensureArmed() {
+      this.rearmIfReplaced();
+      await this.armed;
+    }
+
+    // 便宜的核对：stat 指纹和上次读文件时一样就什么也不做，不一样才读文件、按外部改动合并。
+    async verifyDisk() {
+      await this.ensureArmed();
+      let key;
+      try {
+        await confine(this.meta);
+        key = statKey(await stat(this.absolute, { bigint: true }));
+      } catch (error) {
+        key = error.code === 'ENOENT' ? MISSING : null;
+      }
+      if (key !== null && key === this.seenKey) return;
+      return this.syncFromDisk();
+    }
+
+    // 读文件前先核对路径；记下读之前的 stat 指纹。
+    async readDisk() {
+      await confine(this.meta);
+      const { text, key } = await readWithKey(this.absolute);
+      this.seenKey = key;
+      return text;
+    }
+
+    async syncFromDisk() {
+      await this.ensureArmed();
+      let text;
+      try {
+        text = await this.readDisk();
+      } catch (error) {
+        return this.setProblem(problemOf(error, 'read_failed'));
+      }
+      return this.reconcile(text);
+    }
+
+    snapshot() {
+      return {
+        epoch: this.epoch,
+        seq: this.seq,
+        documents: [...this.documents.keys()].sort().map((path) => ({ path, data: this.documents.get(path), sha256: documentHash(this.documents.get(path)) })),
+        problem: this.problem,
+        saved: this.dirty.size === 0,
+        version: this.version,
+      };
+    }
+
+    emit(event) {
+      this.seq += 1;
+      const full = { ...event, epoch: this.epoch, seq: this.seq };
+      this.events.push(full);
+      if (this.events.length > keepEvents) this.events.shift();
+      for (const { client } of this.clients) client.send(full);
+    }
+
+    // 追加到 ops.jsonl（jsonl.mjs：排队、失败截回、半行补分隔）；失败就抛出，调用方决定怎么办。版本号只在记上之后才前进。
+    // 大字段先存进 blob（blobs.mjs），都落盘了才追加引用它们的行；blob 写不了同样抛出，这几行不追加。
+    async record(entries) {
+      if (entries.length === 0) return;
+      const store = blobStore(state, this.id);
+      const lines = [];
+      for (const entry of entries) lines.push({ ...(await store.encode({ at: new Date().toISOString(), file: this.id, ...entry })), blobs: 1 });
+      await appendLines(join(fileDir(state, this.id), 'ops.jsonl'), lines);
+      for (const entry of entries) if (entry.v > this.version) this.version = entry.v;
+    }
+
+    // 补记没记上的外部改动和冲突；还是写不进就留着。
+    async retryLog() {
+      if (this.unlogged.length === 0) return;
+      try {
+        await this.record(this.unlogged);
+        this.unlogged = [];
+      } catch {
+        // 留到下次
+      }
+    }
+
+    // 没别的问题时的状态：还有没记上的就是 log_failed。
+    logProblem() {
+      if (this.version === null) return { code: 'log_failed', message: '版本记录（ops.jsonl）读不了，改动记不下来' };
+      return this.unlogged.length > 0 ? { code: 'log_failed', message: `有 ${this.unlogged.length} 条外部改动或冲突还没记进 ops.jsonl` } : null;
+    }
+
+    setProblem(problem) {
+      if (isDeepStrictEqual(problem, this.problem)) return;
+      this.problem = problem;
+      this.emit({ type: 'status', problem });
+    }
+
+    write(writes, options) {
+      checkWrites(writes, this.format);
+      if (!ACTORS.has(options?.actor)) throw new BufferError('invalid', 'actor 应为 person 或 agent');
+      const { writeId } = options;
+      if (writeId === undefined || writeId === null) return this.enqueue(() => this.apply(writes, options));
+      if (typeof writeId !== 'string' || !writeId || writeId.length > 128) throw new BufferError('invalid', 'writeId 应为 1～128 个字符的字符串');
+      // 重放（回执丢了，视图把同一批再发一次）：交回原来的结果，不再执行。还在执行的也等同一个结果。
+      // 只记成功的：被拒的批没有生效，重放时照常再核对一次。
+      if (this.receipts.has(writeId)) return this.receipts.get(writeId);
+      const result = this.enqueue(() => this.apply(writes, options));
+      this.receipts.set(writeId, result);
+      if (this.receipts.size > KEEP_RECEIPTS) this.receipts.delete(this.receipts.keys().next().value);
+      result.catch(() => this.receipts.get(writeId) === result && this.receipts.delete(writeId));
+      return result;
+    }
+
+    // 以磁盘为准：先读一次文件，和上次已知的不一样就先按外部改动合并（监听可能还没到，或者丢了）。
+    // 文件读不了（不在了、坏了、路径核对不过）就以对应的问题码失败。
+    async syncDisk() {
+      let text;
+      try {
+        text = await this.readDisk();
+      } catch (error) {
+        this.setProblem(problemOf(error, 'read_failed'));
+      }
+      if (text !== undefined) await this.reconcile(text);
+      const problem = this.problem;
+      const failed = { missing: 'not_found', bad_file: 'bad_file', outside_workspace: 'outside_workspace', read_failed: 'unavailable' }[problem?.code];
+      if (failed) throw new BufferError(failed, `文件现在读不了，什么也没写：${problem.message}`);
+    }
+
+    /** `checkDisk`：先以磁盘为准合并外部改动再核对 ifMatch（agent 的写）。 */
+    async apply(writes, { actor, session = null, origin = null, restoredFrom = null, checkDisk = false }) {
+      if (checkDisk) await this.syncDisk();
+      // 先在副本上按顺序做完整批并核对 ifMatch，有一条不符就整批拒绝，内存不动。
+      const next = new Map();
+      const current = (path) => (next.has(path) ? next.get(path) : (this.documents.get(path) ?? null));
+      const conflicts = [];
+      const missing = [];
+      const entries = [];
+      for (const write of writes) {
+        const before = current(write.path);
+        if (write.ifMatch !== undefined && documentHash(before) !== write.ifMatch) conflicts.push({ path: write.path, expected: write.ifMatch, actual: documentHash(before) });
+        // 不带 ifMatch 的 update（人的写按字段合并）改的文档已经不在（别人删了）：整批以 missing_document 拒绝，
+        // 不把补丁当成新文档写进去（OA 契约：update 不存在的文档回答 not_found，编辑器据此认作被删了）。
+        else if (write.op === 'update' && write.ifMatch === undefined && before === null) missing.push({ path: write.path });
+        // 有一条不符整批就按 conflict 拒绝：之后只核对 ifMatch，不再把补丁套到可能已经不在的文档上（那样会报成 invalid）。
+        if (conflicts.length > 0 || missing.length > 0) continue;
+        const after = write.op === 'set' ? structuredClone(write.data) : write.op === 'update' ? mergePatch(before, structuredClone(write.patch)) : null;
+        const { documentBytes } = this.format.limits;
+        if (after !== null && Buffer.byteLength(JSON.stringify(after)) > documentBytes) throw new BufferError('invalid', `${write.path}：文档超过 ${documentBytes} 字节`);
+        const refused = after === null ? undefined : this.format.validate(write.path, after);
+        if (refused !== undefined) throw new BufferError('invalid', refused);
+        next.set(write.path, after);
+        entries.push({ actor, session, op: write.op, path: write.path, id: this.format.entityId(write.path), before, after });
+      }
+      if (conflicts.length > 0) throw new BufferError('conflict', `有 ${conflicts.length} 个文档已经变了，整批没有写入`, { paths: conflicts });
+      if (missing.length > 0) throw new BufferError('missing_document', `要改的文档已经不在了：${missing.map(({ path }) => path).join('、')}，整批没有写入`, { paths: missing });
+      const intended = new Map(next); // 写的一方给的（合并、规整之前）
+      this.settle(next, entries, { actor, session, merge: actor === 'person' && restoredFrom === null, strict: actor === 'agent' || restoredFrom !== null });
+      // 超过上限时只拒绝增加元素的批：已经超限（外部合并造成）时，只删、只改的批照收，好分批删回上限以内。
+      const { file: fileLabel, entity } = this.format.labels;
+      const limit = this.format.limits.entities;
+      const count = this.format.countEntities(this.documents);
+      let elements = count;
+      for (const [path, data] of next) if (this.format.entityId(path) !== null) elements += (data !== null) - this.documents.has(path);
+      if (elements > limit && elements > count) throw new BufferError('too_many_elements', `${fileLabel}最多 ${limit} 个${entity}，这批写完会有 ${elements} 个，整批没有写入`);
+      // 先补记还没记上的外部改动，再记这一批；写不进（或版本记录读不了）就整批失败，没记上的继续留着。
+      // 改了进文件的文档才是一个版本，版本号和提交边界记在这批每一行上。
+      const versioned = entries.some((entry) => this.format.isPersisted(entry.path) && !isDeepStrictEqual(entry.before, entry.after));
+      try {
+        await this.ensureHistory();
+        await this.record([...this.unlogged, ...(versioned ? this.stamp(entries, restoredFrom ? { restoredFrom } : {}) : entries)]);
+        this.unlogged = [];
+      } catch (error) {
+        throw new BufferError('log_failed', `操作记录写不进去，整批没有写入：${error.message}`);
+      }
+      if (this.problem?.code === 'log_failed') this.setProblem(null);
+      const documents = {};
+      const hashes = {};
+      const adjusted = {}; // 写的一方不知道的：规整一并改的、这一批没写到的文档
+      for (const [path, data] of next) {
+        if (data === null) this.documents.delete(path);
+        else this.documents.set(path, data);
+        this.dirty.add(path);
+        documents[path] = data;
+        hashes[path] = documentHash(data);
+        if (!intended.has(path)) adjusted[path] = data;
+      }
+      if (next.size > 0) {
+        // 写的那一页按 origin 认出自己的 change、不处理，它写的文档（合并、规整后的值）靠回执跟上；这一批没写到的另推一条不带 origin 的。
+        const extra = origin !== null && Object.keys(adjusted).length > 0;
+        const own = extra ? Object.fromEntries([...intended.keys()].map((path) => [path, documents[path]])) : documents;
+        this.emit({ type: 'change', actor, session, origin, changes: own, hashes: Object.fromEntries(Object.keys(own).map((path) => [path, hashes[path]])) });
+        if (extra) this.emit({ type: 'change', actor, session, origin: null, changes: adjusted, hashes: Object.fromEntries(Object.keys(adjusted).map((path) => [path, hashes[path]])) });
+        this.scheduleWrite();
+      }
+      if (versioned) await this.checkpointIfDue();
+      return { epoch: this.epoch, seq: this.seq, documents, hashes };
+    }
+
+    /**
+     * 一批写算完之后（`next`：路径 → 写后的值），人的写先和模块现在的合并（`merge`），再按格式规整：让内存和写出的文件一致（如删掉端点不在的箭头、补上 OA 的默认字段），
+     * 一并改的文档并进 `next`，记录行跟着改（最后一行的 after 换成最终值；这批没写到的补一行，标 normalized），记在这一批的身份下。
+     * `strict`（agent 的写、恢复）：写进来的文档会被规整删掉时整批拒绝。
+     */
+    settle(next, entries, { actor, session, merge = false, strict = false }) {
+      const after = new Map(this.documents);
+      for (const [path, data] of next) data === null ? after.delete(path) : after.set(path, data);
+      // 人（视图）的写不带 ifMatch，和模块现在的合并（board/meta 的 order：别人刚加的元素留在原来的位置），见格式适配器的 mergeIncoming。
+      if (merge) {
+        for (const [path, data] of next) {
+          if (data === null) continue;
+          const merged = this.format.mergeIncoming(path, this.documents.get(path) ?? null, data, (other) => after.has(other));
+          if (merged !== data) {
+            next.set(path, merged);
+            after.set(path, merged);
+          }
+        }
+      }
+      for (const [path, data] of this.format.normalize(after, [...next.keys()])) {
+        // 写的一方明确写进来的文档会在写文件时被丢掉（如箭头连着的元素不在）：agent 的写和恢复整批拒绝，让它知道；
+        // 人的写照规整删掉（编辑器本来就不显示这样的箭头），推给视图。
+        if (strict && data === null && next.has(path) && next.get(path) !== null) {
+          throw new BufferError('invalid', `${path}：写进文件时会被丢掉（如箭头连着的元素不在），整批没有写入`);
+        }
+        next.set(path, data);
+        if (data === null) after.delete(path);
+        else after.set(path, data);
+      }
+      for (const [path, data] of next) {
+        const last = entries.findLast((entry) => entry.path === path);
+        if (last) last.after = data;
+        else {
+          const before = this.documents.get(path) ?? null;
+          if (isDeepStrictEqual(before, data)) next.delete(path);
+          else entries.push({ actor, session, op: data === null ? 'delete' : 'set', path, id: this.format.entityId(path), before, after: data, normalized: true });
+        }
+      }
+    }
+
+    scheduleWrite() {
+      clearTimeout(this.writeTimer);
+      this.writeTimer = setTimeout(() => this.enqueue(() => this.writeBack()), writeDelayMs);
+    }
+
+    async writeBack() {
+      clearTimeout(this.writeTimer);
+      if (this.dirty.size === 0 || this.problem?.code === 'bad_file' || this.problem?.code === 'missing') return;
+      // 超过 OA 的元素上限时，生成文件会截掉多出来的元素：不写，留着改动等删掉一些（外部合并可能让两边合起来超限）。
+      const elements = this.format.countEntities(this.documents);
+      const limit = this.format.limits.entities;
+      if (elements > limit) return this.setProblem({ code: 'too_many_elements', message: `有 ${elements} 个${this.format.labels.entity}，超过上限 ${limit}，暂停写回` });
+      const pending = this.dirty;
+      this.dirty = new Set();
+      const temp = tempPathOf(this.absolute);
+      let text;
+      let written;
+      try {
+        text = this.format.serialize(this.documents, this.context);
+        await confine(this.meta);
+        await writeFile(temp, text);
+        written = statKey(await stat(temp, { bigint: true })); // 改名不改 inode 和修改时间
+        // 改名前再看一眼（路径照样核对）：外部先改了就不覆盖，先合并（合并完还有没写回的改动会再排一次写回）。
+        const current = await this.readDisk();
+        if (current === null || sha256(current) !== this.diskHash) {
+          await rm(temp, { force: true });
+          for (const path of pending) this.dirty.add(path);
+          return this.reconcile(current);
+        }
+        await rename(temp, this.absolute);
+      } catch (error) {
+        await rm(temp, { force: true });
+        for (const path of pending) this.dirty.add(path);
+        this.setProblem(problemOf(error, 'write_failed'));
+        return;
+      }
+      this.diskHash = sha256(text);
+      this.seenKey = written;
+      this.base = this.format.parse(text).documents;
+      await this.retryLog();
+      this.setProblem(this.logProblem());
+      await this.markIfSynced(); // 改名成功之后才记
+      this.emit({ type: 'saved', hash: this.diskHash });
+      await writeMeta(state, { ...this.meta, hash: this.diskHash });
+    }
+
+    /** 文件现在的内容（null：不在了）和内存合并。`load`：载入时的合并，外部的那一批行上带 load: true（载入版本）。 */
+    async reconcile(text, { load = false } = {}) {
+      if (text === null) return this.setProblem({ code: 'missing', message: '文件不在了，暂停写回' });
+      const hash = sha256(text);
+      if (hash === this.diskHash) {
+        // 自己写的，或文件回到了上次已知的样子。
+        if (this.problem !== null) {
+          await this.retryLog();
+          this.setProblem(this.logProblem());
+          if (this.dirty.size > 0) this.scheduleWrite();
+        }
+        return;
+      }
+      let parsed;
+      try {
+        parsed = this.format.parse(text);
+      } catch (error) {
+        return this.setProblem({ code: error.code ?? 'bad_file', message: error.message });
+      }
+      const theirs = parsed.documents;
+      const changes = {};
+      const hashes = {};
+      const entries = [];
+      const conflicts = [];
+      for (const path of new Set([...this.documents.keys(), ...theirs.keys(), ...this.base.keys()])) {
+        const external = theirs.get(path) ?? null;
+        if (isDeepStrictEqual(external, this.base.get(path) ?? null)) continue; // 外部没改：留内存的
+        const mine = this.documents.get(path) ?? null;
+        let next = external;
+        if (this.dirty.delete(path) && !isDeepStrictEqual(mine, external)) {
+          const merged = this.format.merge(path, this.base.get(path) ?? null, mine, external);
+          if (merged) {
+            next = merged.value;
+            if (!isDeepStrictEqual(next, external)) this.dirty.add(path); // 合进了内存加的（如元素顺序），文件里还没有
+          }
+          if (!merged || merged.conflict) conflicts.push({ path, id: this.format.entityId(path), mine, theirs: external });
+        }
+        if (isDeepStrictEqual(mine, next)) continue;
+        if (next === null) this.documents.delete(path);
+        else this.documents.set(path, next);
+        changes[path] = next;
+        hashes[path] = documentHash(next);
+        entries.push({ at: new Date().toISOString(), actor: 'external', session: null, op: next === null ? 'delete' : 'set', path, id: this.format.entityId(path), before: mine, after: next });
+      }
+      // 两边合起来也要和写出的文件一致（如内存里新加的箭头连着外部删掉的元素）：规整出来的一并算进这次合并。
+      for (const [path, data] of this.format.normalize(this.documents, [])) {
+        const mine = this.documents.get(path) ?? null;
+        if (data === null) this.documents.delete(path);
+        else this.documents.set(path, data);
+        if (isDeepStrictEqual(data, theirs.get(path) ?? null)) this.dirty.delete(path);
+        else this.dirty.add(path);
+        changes[path] = data;
+        hashes[path] = documentHash(data);
+        const at = new Date().toISOString();
+        const index = entries.findIndex((entry) => entry.path === path);
+        if (index >= 0) entries[index].after = data;
+        else entries.push({ at, actor: 'external', session: null, op: data === null ? 'delete' : 'set', path, id: this.format.entityId(path), before: mine, after: data, normalized: true });
+      }
+      // 外部改动的合并是一个版本（只有进文件的文档会出现在这里）。版本记录读不了时不编号，读出来后含在载入版本里。
+      if (this.version !== null) entries.splice(0, entries.length, ...this.stamp(entries, load ? { load: true } : {}));
+      this.base = theirs;
+      this.context = parsed.context;
+      this.diskHash = hash;
+      if (Object.keys(changes).length > 0) this.emit({ type: 'change', actor: 'external', session: null, origin: null, changes, hashes });
+      for (const conflict of conflicts) this.emit({ type: 'conflict', ...conflict });
+      // 外部改动已经在文件里了，内存照样跟上；记不下来的留在待记队列里，用 status 报 log_failed，之后补记成功才清除。
+      const at = new Date().toISOString();
+      this.unlogged.push(...entries, ...conflicts.map((conflict) => ({ at, type: 'conflict', actor: 'external', session: null, ...conflict })));
+      await this.retryLog();
+      this.setProblem(this.logProblem());
+      if (entries.length > 0) await this.checkpointIfDue();
+      // 合并后内存与文件一致（外部改动盖过了没写回的修改也算）：和写回一样推 saved。
+      if (this.dirty.size === 0) this.emit({ type: 'saved', hash });
+      await writeMeta(state, { ...this.meta, hash });
+      if (this.dirty.size > 0) this.scheduleWrite();
+      else await this.markIfSynced(); // 文件已经和内存一致：之后被还原成旧的字节时，载入不会把这批当成没写回的
+    }
+
+    /**
+     * 恢复到版本 `version`：和现在不一样的文档（给了 `paths` 就只看这些）作为一批改动写进来，记为调用者，行上带 restoredFrom。
+     * 给了 `current`（调用者看到的最新版本）而白板之后又变过，就以 conflict 拒绝。核对、算差异、写入在队里一次做完；
+     * 核对前先以磁盘为准合并外部改动（syncDisk）。
+     */
+    restore({ version, current, paths, actor, session = null }) {
+      if (!ACTORS.has(actor)) throw new BufferError('invalid', 'actor 应为 person 或 agent');
+      if (paths !== undefined && (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string' && this.format.isPersisted(path)))) {
+        throw new BufferError('invalid', `paths 应为 ${this.format.labels.persistedPaths} 的数组`);
+      }
+      return this.enqueue(async () => {
+        await this.syncDisk();
+        try {
+          await this.ensureHistory();
+        } catch (error) {
+          throw new BufferError('log_failed', `版本记录读不了：${error.message}`);
+        }
+        // 还有没记上的外部改动：白板已经不是记录里最新的那一版了。
+        if (current !== undefined && (current !== this.version || this.unlogged.length > 0)) {
+          throw new BufferError('conflict', `白板在版本 ${current} 之后又变过，现在是版本 ${this.version}${this.unlogged.length > 0 ? '（还有没记上的外部改动）' : ''}，没有恢复`, { current: this.version });
+        }
+        const history = await readHistory(state, this.id);
+        checkVersion(history, version);
+        const target = await stateAt(state, this.id, version, history);
+        const now = this.persisted(this.documents);
+        const writes = changedPaths(now, target)
+          .filter((path) => paths === undefined || paths.includes(path))
+          .map((path) => (target.has(path) ? { op: 'set', path, data: target.get(path) } : { op: 'delete', path }));
+        if (writes.length === 0) return { version: null, changed: [] };
+        await this.apply(writes, { actor, session, restoredFrom: version });
+        return { version: this.version, changed: writes.map((write) => write.path) };
+      });
+    }
+
+    // 事件流不带快照（docs/module-api.md 第 3 节）：先发一个 ping，让第一块很小；(since, epoch) 续得上就补发 since 之后的事件，
+    // 续不上（没带位置、纪元不同、超出保留的事件）就发一条 reset（不占序号），视图据此经 /snapshot 重取快照、再从那里连。
+    connect({ since, epoch }, client) {
+      client.send({ type: 'ping' });
+      const replay = epoch === this.epoch && Number.isInteger(since) && since <= this.seq && since >= (this.events[0]?.seq ?? this.seq + 1) - 1;
+      if (replay) for (const event of this.events) event.seq > since && client.send(event);
+      else client.send({ type: 'reset', epoch: this.epoch, seq: this.seq });
+      const subscription = { client, heartbeat: setInterval(() => client.send({ type: 'ping' }), heartbeatMs) };
+      this.clients.add(subscription);
+      clearTimeout(this.idleTimer);
+      // 视图连上（重连）时核对一次：之前的通知万一丢了，这里补上（只比 stat，没变不读文件）。
+      this.enqueue(() => this.verifyDisk()).catch(() => {});
+      return () => {
+        if (this.unsubscribe(subscription)) this.touch();
+      };
+    }
+
+    // 断开和关闭走同一条清理：停心跳、移出订阅。回答它原来是否还在。
+    unsubscribe(subscription) {
+      clearInterval(subscription.heartbeat);
+      return this.clients.delete(subscription);
+    }
+
+    // `use`：计时开始时的调用计数。
+    async release(use) {
+      if (this.clients.size > 0 || loaded.get(this.id) === undefined) return;
+      try {
+        await this.writeBack();
+      } catch {
+        return this.touch(); // 写回出错（如状态目录写不了）：不释放，过一阵再试
+      }
+      await this.retryLog();
+      // 写回期间又有了调用或连接就不释放；写不回去（文件读不了等）或还有没记上的记录时留着，过一阵再试。
+      if (this.clients.size > 0 || this.uses !== use) return;
+      if (this.dirty.size > 0 || this.unlogged.length > 0) return this.touch();
+      await this.close();
+    }
+
+    // 关闭后不再有计时器、心跳、监听和订阅；之后排进队的任务一律以 unavailable 失败。
+    close() {
+      this.closed = true;
+      clearTimeout(this.idleTimer);
+      clearTimeout(this.writeTimer);
+      clearTimeout(this.watchTimer);
+      this.dirWatcher.close();
+      this.fileWatcher?.close();
+      this.fileWatcher = null;
+      for (const subscription of [...this.clients]) {
+        this.unsubscribe(subscription);
+        subscription.client.end();
+      }
+      loaded.delete(this.id);
+      for (const listener of releaseListeners) listener(this.id);
+    }
+  }
+
+  return {
+    /** 校验、登记并载入一个文件，回答它的登记信息（见 files.mjs）。 */
+    open: live(async ({ session, path }) => {
+      const meta = await registerFile(coda, state, { session, path });
+      const one = await board(meta.id);
+      return { ...one.meta, hash: one.diskHash };
+    }),
+    /** `checkDisk`：先用 stat 核对一次文件（agent 读时用：监听的通知万一丢了，这里补上；没变不读文件）。 */
+    snapshot: live(async (id, { checkDisk = false } = {}) => {
+      const one = await board(id);
+      if (checkDisk) await one.enqueue(() => one.verifyDisk());
+      return one.snapshot();
+    }),
+    /** `options`：{ actor: 'person' | 'agent', session?, origin?, writeId? }。writeId 重复时交回原来的回执，不再执行。 */
+    write: live(async (id, writes, options) => (await board(id)).write(writes, options)),
+    /**
+     * 往这个文件的事件流里推一条事件（批注改了：{ type: 'comments', rev }），占一个序号，重连时照常补发。
+     * 文件没载入（没有视图连着）时什么也不做。
+     */
+    publish(id, event) {
+      loaded.get(id)?.then((one) => one.closed || one.emit(event), () => {});
+    },
+    /**
+     * 恢复到一个版本（docs/module-api.md 第 12 节）。`options`：{ version, current?, paths?, actor, session? }。
+     * 回答 { version（新版本号，什么都没变为 null）, changed（写了的路径） }；白板在 current 之后变过抛 conflict（带 current）。
+     */
+    restore: live(async (id, options) => (await board(id)).restore(options)),
+    /** 订阅事件。`client`：{ send(event), end() }。回答取消订阅的函数。 */
+    connect: live(async (id, position, client) => (await board(id)).connect(position, client)),
+    /** 立即写回还没写回的改动（等排在前面的写回、合并做完）。 */
+    flush: live(async (id) => {
+      const one = await loaded.get(id);
+      if (one) await one.enqueue(() => one.writeBack());
+    }),
+    /** 文件释放（空闲释放、关闭）时调用 `listener(文件编号)`：别的模块据此丢掉这个文件的缓存。回答取消的函数。 */
+    onRelease(listener) {
+      releaseListeners.add(listener);
+      return () => releaseListeners.delete(listener);
+    },
+    /** 已载入的文件编号（测试和诊断用）。 */
+    loaded: () => [...loaded.keys()],
+    /**
+     * 逐个文件写回、补记，然后停掉监听、计时器和心跳，结束订阅；一个文件出错不影响别的文件的清理。
+     * 写回后还有没写回的改动（写回出错、文件读不了、超限等）：它们已经记在 ops.jsonl 里，下次载入时按预写日志补写（recover）。
+     * 并发或重复调用拿到同一个结果。全部清理完才落定：都没出错就兑现；否则以 AggregateError 拒绝，
+     * 它的 unsaved 列出没写回的文件 { id, path }。
+     */
+    close() {
+      closing ??= (async () => {
+        const unsaved = [];
+        const results = await Promise.allSettled(
+          [...loaded.values()].map(async (loading) => {
+            const one = await loading.catch(() => null);
+            if (one) await one.enqueue(async () => {
+              try {
+                try {
+                  await one.writeBack();
+                  await one.retryLog();
+                } finally {
+                  if (one.dirty.size > 0) unsaved.push({ id: one.id, path: one.meta.path });
+                }
+                if (one.dirty.size > 0) {
+                  throw new BufferError(one.problem?.code ?? 'write_failed', `${one.meta.path} 有改动没写回（${one.problem?.message ?? '原因不明'}），改动记在 ops.jsonl 里，下次载入时补写`);
+                }
+              } finally {
+                one.close(); // 写回出错（如状态目录写不了）也照样关掉
+              }
+            });
+          }),
+        );
+        const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+        if (errors.length > 0) throw Object.assign(new AggregateError(errors, `${errors.length} 个文件关闭前出错，没写回的：${unsaved.map((file) => file.path).join('、') || '无'}`), { unsaved });
+      })();
+      return closing;
+    },
+  };
+}

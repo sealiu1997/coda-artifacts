@@ -1,0 +1,54 @@
+// 已修改（Coda Artifacts）：不再要 room 能力（多人协作已裁掉），会话里去掉 room 和 peerId；不再要 downloads 能力（整板导出已裁掉）。见 vendor/open-artifacts/CHANGES.md。
+/**
+ * The page's connection to its host: installs `window.openartifacts` (unless
+ * a host already did) and resolves every capability the board uses.
+ *
+ * Only `db` is required: a board is its document store. Everything else is
+ * optional and its absence turns the matching feature off (no `comments`: no
+ * comment mode; no `agent`: Ask is hidden; no `history`: no version history). What the viewer may do follows their role
+ * (`roleAbilities`, `@openartifactsai/editor-kit`): guests never get the owner's agent or host downloads.
+ */
+
+import type {
+  AgentCapability,
+  AssetsCapability,
+  CommentsCapability,
+  DbCapability,
+  HistoryCapability,
+  ShellConnection,
+  Viewer,
+} from '@openartifactsai/runtime';
+import { connectHost, sessionSlot, type RoleAbilities } from '@openartifactsai/editor-kit';
+
+/** Everything the board talks to. Missing capabilities are `null`. */
+export interface Session extends RoleAbilities {
+  db: DbCapability;
+  comments: CommentsCapability | null;
+  assets: AssetsCapability | null;
+  agent: AgentCapability | null;
+  /** The board's version history, when the host keeps one. */
+  history: HistoryCapability | null;
+  viewer: Viewer;
+  /** The Open Artifacts Shell framing this page, if any. */
+  shell: ShellConnection | null;
+}
+
+const slot = sessionSlot<Session>();
+
+/** The session; throws before {@link startSession} resolved. */
+export const session = slot.session;
+
+/** The session, or `null` before it started (for code that may run early). */
+export const maybeSession = slot.maybeSession;
+
+/**
+ * Connects to the host. Rejects when the document store is unavailable. `shell`: the Shell connection the boot
+ * already opened (`null` outside a Shell), so the page keeps one connection; omitted, the session opens its own.
+ */
+export async function startSession(shell?: ShellConnection | null): Promise<Session> {
+  const connected = await connectHost(['db', 'comments', 'assets', 'agent', 'history'], shell);
+  const { caps, viewer, abilities } = connected;
+  const { db, comments, assets, agent, history } = caps;
+  if (!db) throw new Error('This page could not reach its board. Open it again from your agent.');
+  return slot.set({ db, comments, assets, agent, history, viewer, ...abilities, shell: connected.shell });
+}

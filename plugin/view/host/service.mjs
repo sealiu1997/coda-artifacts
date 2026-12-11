@@ -1,0 +1,42 @@
+// 调插件模块的服务（coda.serve）：视图里的地址是 coda-view://service/<服务>/<路径>，请求体和回答都是 JSON（docs/module-api.md）。
+// 地址一律用字符串传给 fetch（测试台的桥只改写字符串地址）。
+// POST 的请求体是 JSON 文本，但不设 content-type（按 text/plain 发）：视图的来源不透明，设成 application/json 就不是「简单请求」，
+// 浏览器要先发 OPTIONS 预检；模块按 JSON 解析请求体，不看 content-type。
+
+export const SERVICE = 'coda-view://service/';
+
+/**
+ * 模块回答的错误：code 是模块的错误码（docs/module-api.md 第 4 节），conflict 另带 paths。连不上模块时 code 为 unavailable。
+ * unknown 为真表示请求的结果不明、可以原样重发：没收到回答（fetch 失败）、回答成功但正文读不出（读到一半断了、解析不了），
+ * 或模块自己回答 unavailable。别的失败（如平台拒收、不是模块的回答）为假。
+ */
+export class ServiceError extends Error {
+  constructor(code, message, paths) {
+    super(message);
+    this.name = 'ServiceError';
+    this.code = code;
+    if (paths) this.paths = paths;
+  }
+}
+
+/** 回答失败时转成 ServiceError。 */
+export async function failureOf(response) {
+  const error = (await response.json().catch(() => null))?.error;
+  return Object.assign(new ServiceError(error?.code ?? 'unavailable', error?.message ?? `插件模块回答 HTTP ${response.status}`, error?.paths), { unknown: error?.code === 'unavailable' });
+}
+
+/** `path`：服务名开头的路径，如 `files/open`。给了 `body` 就 POST。`signal`：中止这次请求（中止后以 unavailable 失败）。 */
+export async function call(path, body, { signal } = {}) {
+  let response;
+  try {
+    response = await fetch(SERVICE + path, { ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), signal });
+  } catch (error) {
+    throw Object.assign(new ServiceError('unavailable', `连不上插件模块：${error?.message ?? error}`), { unknown: true });
+  }
+  if (!response.ok) throw await failureOf(response);
+  try {
+    return await response.json();
+  } catch (error) {
+    throw Object.assign(new ServiceError('unavailable', `读不出插件模块的回答：${error?.message ?? error}`), { unknown: true });
+  }
+}

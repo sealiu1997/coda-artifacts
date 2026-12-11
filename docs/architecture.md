@@ -1,0 +1,265 @@
+# 架构
+
+这份文档对着写出来的代码讲 Coda Artifacts 的结构：分几层、谁依赖谁，数据怎么存，和平台、和别的插件怎么接。细节在 [design.md](design.md)（为什么这样设计）和 [module-api.md](module-api.md)（接口、事件、文件格式）。
+
+## 1. 分层与依赖方向
+
+```mermaid
+flowchart TB
+  subgraph view["视图（插件页面，Coda 的沙箱框架里）"]
+    shell["外壳 view/host/<br/>入口、栏、诊断、重新载入"]
+    caps["能力 view/host/capabilities/<br/>db、comments、history、agent"]
+    editor["OA 编辑器 view/editor/<br/>构建产物"]
+  end
+  bridge["桥 window.coda<br/>copy、close、paste"]
+  svc["服务 coda-view://service/…<br/>files、boards、paste"]
+  subgraph module["模块（main.mjs，插件宿主里的 Node）"]
+    buffer["缓冲层 buffer.mjs"]
+    formats["格式适配器 formats/"]
+    history["历史 history.mjs、blobs.mjs"]
+    comments["批注与投递 comments.mjs"]
+    tools["agent 工具 tools.mjs"]
+  end
+  shared["共用的纯 JS<br/>lib/errors.mjs"]
+  disk[("工作目录里的文件<br/>插件状态目录")]
+  editor --> caps
+  shell --> caps
+  shell --> bridge
+  caps --> svc
+  svc --> buffer
+  svc --> comments
+  tools --> buffer
+  tools --> comments
+  tools --> history
+  comments --> buffer
+  buffer --> formats
+  buffer --> history
+  buffer --> disk
+  history --> disk
+  comments --> disk
+  caps -.-> shared
+  module -.-> shared
+```
+
+| 层 | 在哪 | 能依赖 | 不能依赖 |
+| --- | --- | --- | --- |
+| 编辑器 | `plugin/view/editor/`（OA 源码的构建产物） | 宿主装好的 `window.openartifacts`（能力） | 服务、桥、模块：只认 OA 的能力接口 |
+| 能力 | `plugin/view/host/capabilities/` | 服务（`view/host/service.mjs` 的 `call`）、共用的错误码表 | 模块代码（不在一个进程） |
+| 外壳 | `plugin/view/host/` 其余文件 | 能力、服务、桥 | 编辑器内部 |
+| 服务 | `lib/service.mjs`（files）、`boards.mjs`、`paste.mjs` | 缓冲层、批注 | 视图 |
+| 模块 | `plugin/lib/` | 状态目录、工作目录里登记过的文件、`coda` 的模块接口 | 视图 |
+| agent 工具 | `lib/tools.mjs`，经协议操作和流 | 缓冲层、批注、历史 | 服务（不走 HTTP，直接调函数） |
+
+- **视图只经服务碰数据**。视图在沙箱里，读写文件、批注、版本都经 `coda-view://service/<服务>/…` 交给模块。模块按会话的工作目录核对路径，视图自报的会话只决定「能打开哪些文件」（[module-api.md](module-api.md) 第 1 节）。
+- **人和 agent 走同一个缓冲层**。人的改动经 db 能力和 files 服务进来，agent 的改动经协议操作进来。两边都写进同一份内存文档、同一份 `ops.jsonl`，事件流推给所有打开这个文件的页面。
+- **共用的纯 JS 只有错误码表** `plugin/lib/errors.mjs`。视图的 `view/host/errors.mjs` 用 `../../lib/errors.mjs` 载入同一个文件，模块直接 import。
+  - 放在 `lib/`，因为它首先是模块的东西：错误码由模块抛出，服务（`service.mjs` 的 `failure`）按表里的 `http` 定 HTTP 状态。视图能按相对路径读插件目录里的任何文件，所以不用复制一份。
+  - 约束：这个文件不能 import `node:` 模块。测试台的 `server-requests` 只放行视图读 `view/` 以外的这一个文件。
+  - 错误码转成编辑器的哪个码，由各个能力按自己的用途定（各自的 `CODES`），不在表里。
+
+## 2. 格式适配器
+
+缓冲层不认识白板的字段，所有和格式有关的事都经 `plugin/lib/formats/` 的适配器做。
+
+- **登记**：`formats/index.mjs` 的 `FORMATS` 数组列出全部适配器（现在只有 `boardFormat`）。`formatOf(path)` 按扩展名找；没有登记的扩展名抛 `not_board`。`files.mjs` 认不认一个文件只问它。
+- **接口**（`formats/index.mjs` 文件头）：
+
+| 成员 | 作用 |
+| --- | --- |
+| `name`、`extensions`、`labels` | 名字、扩展名、报错时的叫法（文件、实体、进文件的路径） |
+| `limits` | `entities`（实体个数上限，超了不写回）、`documentBytes`（一个文档的 JSON 字节上限） |
+| `isPath`、`isPersisted`、`entityId`、`countEntities` | 文档路径是否合法、是否进文件（不进的只在内存里、不算版本）、计入限额的实体编号、实体个数 |
+| `parse(text)`、`serialize(documents, context)` | 文件与 db 文档互转；读不了抛 `bad_file` |
+| `validate(path, data)` | 这个文档能不能收，不能时回答原因 |
+| `merge(path, base, mine, theirs)` | 外部改动与内存两边都改时的三方合并，合不了为 null |
+| `mergeIncoming(path, current, incoming, exists)` | 人写进来的文档与模块现在的合并（白板用它合并 `order`） |
+| `normalize(documents, touched)` | 让内存与「写出再读回的文件」一致要一并改的文档 |
+
+- **白板适配器** `formats/board.mjs`：文件与文档的互转用 `board-format.mjs`（背后是 OA 的 `board-core.mjs`）。实体是 `elements/<id>`，上限 800 个，一个文档最多 256 KiB。
+  - **合并**：`board/meta` 两边都改时逐字段三方合并，`order` 单独算。
+  - **规整**：
+    - 写到的元素换成写出再读回的样子。
+    - 端点不在、或不是盒子的箭头一起删。盒子只认 OA 的 `isBoxElement`。
+    - `board/meta` 也走一遍文件往返，换成读回的样子。交给 OA 之前先规整 `order`：去掉不在的、去重，没列进去的按编号补在后面。这样不在的编号不会把后面的元素挤出顺序。
+- **加第二种格式**（文档、表格）：写一个实现上表的适配器，加进 `FORMATS`。缓冲层、`ops.jsonl`、批注、版本的存储不用改。下面这些地方现在还只认白板，加第二种格式时要一起统一：
+
+| 地方 | 现在只认白板的部分 |
+| --- | --- |
+| `lib/files.mjs` | 导出 `BOARD_EXTENSION`，只给 `boards.mjs` 用 |
+| `lib/boards.mjs` | 入口列表只列 `.board.json`，示例文件是 `sample.board.json` |
+| `view/host/entry.mjs` | 按路径打开前先挡下不以 `.board.json` 结尾的输入，提示文字写死白板 |
+| `lib/history.mjs` 的列表和比较 | 版本列表和比较按白板的样子说：`elements`、`meta`；哪些文档进文件、元素编号直接问 `boardFormat` |
+| `lib/history.mjs` 的重放 | 缓冲层载入时和记录比对、恢复时取某一版，都用 `stateAt`、`compactStateAt` 重放；它们和快照的校验只认白板的路径（`boardFormat.isPath`、`isPersisted`） |
+| `lib/tools.mjs` | `version`、`compare` 的结果是白板的形状（元素摘要、`board/meta`）；`board-elements.mjs` 的摘要和锚点描述只懂白板元素 |
+| `lib/comments.mjs` | 投递文字的锚点按白板元素描述（类型和文字开头） |
+| 视图 | 编辑器、能力都是 OA 白板的；别的格式要各自的编辑器 |
+
+## 3. 协议与会话工具
+
+agent 经协议的操作和流使用插件，会话里的工具名是 `<命名空间>_<协议短名>_<操作或流>`。两个协议都由本插件定义并实现，所以不用写进 `uses`。
+
+| 协议 | 管什么 | 记录（`target` 省略时用它） | 会话里的工具 |
+| --- | --- | --- | --- |
+| `coda-artifacts/board@1` | 白板读写 `read`、`write`，读的流 `image`（取图片原图） | 「白板」（`key: 'boards'`） | `coda-artifacts_board_*`，3 个 |
+| `coda-artifacts/artifact@1` | 批注 `threads`、`thread`、`reply`、`resolve`；版本 `versions`、`version`、`compare`、`restore`。与格式无关，以后的格式也用它 | 「批注与版本」（`key: 'artifacts'`） | `coda-artifacts_artifact_*`，8 个 |
+
+- **记录**：每个开放给会话的协议都要有资源声明（`resource`）和恰好一条记录，模块激活时用 `coda.replace` 登记。会话不写 `target` 时，Coda 在这个协议里取本机这个插件持有的那一条，所以两个协议各用各的。
+- **会话的身份**：处理函数取 `ctx.caller.parent`（`coda/thread@1`）作调用的会话，按它的工作目录核对文件；没有就报 `no_session`。
+- **体积预算**：会话工具按整个插件合计，超过 8192 B 是提醒，超过 12288 B 这个插件的工具一个都不列；拆协议不多出余量。现在 11 个工具合计 8064 B。所以 description 只写一句，细节写进技能 `plugin/skills/board/SKILL.md`；`coda plugin check plugin --module` 列出每个工具的字节数。
+- **知会**：发给会话的批注和请求文字里写着用哪个工具回复（`comments.mjs` 的 `deliveryText`）。`test/skill.test.mjs` 从清单推出工具名，核对 SKILL 和知会里提到的都存在。
+
+## 4. 状态目录与持久化
+
+文件身份是「检出目录 + 相对路径」，编号由它派生（[module-api.md](module-api.md) 第 1 节）。插件状态目录下：
+
+| 路径 | 内容 | 写法 |
+| --- | --- | --- |
+| `files/<编号>/meta.json` | 项目、检出目录、相对路径、文件当前内容的 sha256 | 原子写（临时文件加改名） |
+| `files/<编号>/ops.jsonl` | 操作记录：版本历史，也是预写日志 | JSONL 追加 |
+| `files/<编号>/snapshots/<版本>.json` | 每 50 个版本一份，读旧版本时少重放；能删 | 原子写 |
+| `files/<编号>/blobs/<sha256>` | 记录和快照里不小于 4 KiB 的字符串 | 原子写，先落盘再引用 |
+| `files/<编号>/comments.json` | 批注线程 `{ rev, threads }` | 原子写 |
+| `files/<编号>/deliveries.jsonl` | 投递记录，一次投递一行 | JSONL 追加 |
+| `last/<散列>.json` | 每个会话上次打开的白板 | 原子写 |
+| `diagnostics/` | 视图诊断结果 | |
+
+- **`ops.jsonl` 的一行**：`{ at, file, actor, session, op, path, id, before, after, v, b, i, n }`。`actor` 是 `person`、`agent` 或 `external`。
+- **提交边界**：一批编辑（人和 agent 的写）按顺序每条写一行，先记后生效：写不进 `ops.jsonl` 就整批不写。改了进文件的文档的批，每行带版本号 `v`、批号 `b`、批内序号 `i`、批的行数 `n`。同一个 `b` 的 `n` 行都在，这一批才算一个版本；写了一半的批不算，它的版本号会被之后的批重用。
+- **其他行**：
+  - 外部改动重新载入，记成 `actor: external` 的一批；
+  - 规整一并改的文档补一行，带 `normalized: true`；
+  - 冲突记一行 `type: conflict`；
+  - 写回标记 `{"type":"written","hash","v"}`，恢复时放弃的说明 `{"type":"recovery_skipped",…}`（下面「恢复」），都不是版本。
+- **外部改动的合并是先生效后记**（`buffer.mjs` 的 `reconcile`），和编辑相反：文件已经被改了，内存只能跟上。
+  - 先改内存、推 `change`（和 `conflict`）事件，再把外部的一批和冲突追加进 `ops.jsonl`。
+  - 追加失败（含 blob 写不了）时，这些行留在待记队列里，`status` 报 `log_failed`。下一次记录前先补记：下一批编辑把它们和自己一起追加，补不上这批编辑也整批失败。
+  - 待记队列不空时不记写回标记。
+- **blobs**（`lib/blobs.mjs`）：大字符串在行里写成 `{ "$blob": "<sha256>" }`，行和快照带 `blobs: 1`。
+  - 含孤立代理码元（不是合法 UTF-16）的字符串不进 blob：存成 UTF-8 会变样，照旧内联在行里。
+  - blob 只由插件自己原子写入，写完才追加引用它的行；写不了和追加失败一样处理：编辑的批以 `log_failed` 整批不写，外部合并的留在待记队列。
+  - 同样的内容只存一份：去重只核对 blob 在不在、长度对不对，不读内容。不回收。
+  - 列表、比较、载入时和记录比较只比哈希；读一版、恢复时才读 blob 并核对哈希，坏了只影响用到它的那一版。
+  - 进程里缓存最近解开的 blob，缓存的都是核对过哈希的内容。
+- **JSONL 工具的崩溃安全规则**（`lib/jsonl.mjs`，`ops.jsonl` 和 `deliveries.jsonl` 都用它）：
+  - 同一文件的追加排成一队，一次追加的几行连在一起写。
+  - 追加前取原长度；`stat` 报的不是「文件不在」就不追加。追加失败截回原长度。
+  - 文件停在半行时，下一次追加先写 `#` 和换行，残行读不成 JSON，新记录也不会接在它后面。
+  - 读只认以换行结尾的行，读不成 JSON 的跳过并计数。
+- **投递记录**：每次发给会话（送到或没送到）记一行；记下后推 `{ type: 'deliveries', rev }`，所有页面据此刷新送达状态。只读最近 200 行；Ask 的请求超过 64 KiB 以 `too_large` 拒绝，记一行没送到。
+
+### 恢复：`ops.jsonl` 是预写日志
+
+宿主重启时模块来不及可靠地写回（第 7 节），所以不另存恢复文件，靠日志补。细节见 [module-api.md](module-api.md) 第 6 节「恢复」。
+
+- **写的时候**：编辑的批先记进 `ops.jsonl` 才生效（外部合并先生效后记，见上），停手约 300 毫秒才写回。每次写回（改名）成功后追加写回标记 M：写出字节的 sha256 和当时的版本号。还有没写回的改动、或待记队列不空时不记。
+- **文件不在**（情形 e）：载入在恢复之前就以 `not_found` 失败，下面的判断都不走；不重建文件，历史照样能读。
+- **载入时**：取最后一个标记 M 和最新版本 head，依次判断：
+  1. 没有标记，或 M 之后没有批（head 不大于 M 的版本号）：普通载入。文件和记录重放出的不一样就记一个载入版本（外部的一批）；记上后（或本来就一致）补一个标记。
+  2. M 之后有外部的批（`actor: external` 的版本，含载入版本和 d 记的那批）：M 之后见过文件是别的样子，现在的样子可能是被人还原回去的（`git checkout` 等），不能当作没写回来重放。以磁盘为准，走普通载入，不写文件。混在其中、没写回的批不补写，只留在历史里。
+  3. 其余情况，M 之后的批都是编辑，就是记上了却没写回的批，按下表处理：
+
+| 情形 | 判断 | 做法 |
+| --- | --- | --- |
+| a、c | 文件的字节就是 M 写出的那份 | 以文件为底，重放 M 之后改过的文档，走正常的写回（超限照旧暂停） |
+| b | 文件不是 M 写出的，但内容已经等于最新版本（改名成功、标记没记上） | 只补标记 |
+| d | 文件被外部改过 | 内存取最新版本、底取 M 那一版，按「外部改动」的规则三方合并；外部那部分记一批（`load: true`），冲突以文件为准并记下，再写回 |
+| f | head 和 M 那两版里有读不了的（引用的 blob 不在或对不上） | 以磁盘为准，不写文件，不记载入版本；只记一行 `recovery_skipped`，标记和最新版本都不变 |
+
+- **f 的后果**：
+  - blob 一直缺着。只要没有新的写回标记，之后每次载入都走 f，每次再记一行 `recovery_skipped`。
+  - 白板之后被改动并写回、或合并了外部改动，就会记下新的标记。再下一次载入走第 1 种：记录重放出的样子（含没写回的那几批）和文件不一样，记一个载入版本，把那几批撤掉。
+  - 读一版只解析这一版内容里用到的 blob。内容里引用了缺失 blob 的版本读不了（`bad_file`），也不能从版本面板恢复；内容里没用到它的版本照常读、照常恢复。
+- 只在内存里的文档（`board/inks`、`board/timer`、`board/claim-*`）不是版本，重启后不恢复。
+
+**已知局限**：下面几种情形，没写回的批不会写进文件。逐条说它们在不在历史里、能不能恢复；说「能恢复」时，都以那一版内容里用到的 blob 都在为前提（见 f）。
+
+- **升级那一次不受保护**：装上这个版本时被结束的是旧代码，它不记写回标记。新代码载入时找不到标记，走第 1 种，记一个载入版本，那一次没写回的批被撤掉。它们留在历史里，能从版本面板恢复。
+- **M 之后有外部的批**（第 2 种）：没写回的批不补写；文件和记录不一样时记一个载入版本，把它们撤掉。它们留在历史里，能恢复。例如 d 把外部那部分记进日志之后、写回之前又崩溃：下次载入走第 2 种，d 合并出的结果没写进文件。合并前那几批和 d 记的那批都在历史里，能恢复。
+- **f**：没写回的批留在历史里。内容里用到缺失 blob 的版本读不了、不能恢复，其余版本能恢复。
+- **改名之后、记标记之前崩溃**：下次按 b、d 处理。其中一种变体：崩溃后、下次载入前，用户在磁盘上撤回了一部分。三方合并以 M 那一版为底，撤回的部分和底一样，会被内存里的值覆盖，日志里也不会记这次撤回。撤回的那部分就是 M 那一版的内容，能从历史里读 M 那一版找回。要堵住，得在改名之前先记「写回意图」。
+
+## 5. 图片
+
+**这是待用户确认的决定。**
+
+- **图片仍内嵌在 `.board.json`**（data URL），没开 OA 的 assets 上传能力。
+  - 好处：文件自包含，能进 git，在别处（OA、别的机器）打开不缺图。
+  - 代价：OA 在没有上传能力时把贴进来的图片压到 70 KB 以内（细节见 [issue 草稿 6](coda-issues/6-plugin-view-workers-and-secure-context.md) 的补充）；文件随图片变大。
+- **历史不重复存图**：`ops.jsonl` 和快照里的大字符串进 blobs，按内容哈希只存一份（第 4 节）。
+- **agent 只看摘要**：工具交回的元素内容里，图片元素（`type: "image"`）的 data URL 换成 `{ mime, bytes, sha256 }`。原图经读的流 `image` 取，会话把应答体写进自己临时目录的 `tool-results/`，交回路径。把摘要当 `src` 写回的以 `invalid` 拒绝。
+- **以后若改成外置资源**，要改：
+  - 视图：能力里给编辑器一个 assets（上传、取回）实现，经新的服务存进状态目录或工作目录；
+  - 格式适配器：白板的 `src` 改成资源引用，`parse`、`serialize`、`validate` 跟着改；
+  - 文件自包含没了：要定资源跟着文件走的办法（旁边的目录，或 git 里怎么放）；
+  - 流 `image` 和摘要改成按资源取；
+  - blobs 只剩给别的大字段用。
+
+## 6. 跨插件怎么耦合
+
+用户 2026-12-11 问过这个问题。现在的定法：
+
+- **Coda Artifacts 是内核加通用类型的插件**，是这些文件的唯一持有者：缓冲层、版本、批注、投递都在它这里。同一份文件只经它写，别的插件不直接写。
+- **Game Artifacts（含 Live2D）是另一个插件**，只经版本化的协议和 Coda Artifacts 耦合：
+  - 模块之间能互调（协议的操作和流，按 `uses` 放行）；
+  - 视图之间不能共享文件或服务，各插件的页面只读自己插件目录、只调自己的服务；
+  - 视图代码在构建时共享（比如同一份编辑器组件打进两边的产物），不在运行时共享。
+- **组合产物用文件引用**：一个产物引用另一个文件的路径，不把别的插件的数据嵌进来。
+- **HTML 类型**将来提供不受信页面的运行宿主，等平台的隔离内容框。
+
+## 7. 平台约束与对策
+
+| 约束 | 对策 | 出处 |
+| --- | --- | --- |
+| 视图在没有 `allow-same-origin` 的沙箱里，读 `localStorage` 就抛错 | 编辑器加载前换成内存实现（`view/host/shims.mjs`） | [platform-findings.md](spike/platform-findings.md) 3.1 |
+| Worker 只能用 blob 地址的经典 Worker 起 | 构建时列出 Worker 脚本（`workers.json`），启动前做成 blob 地址，包装 `window.Worker` | 同上 3.2 |
+| IndexedDB 不可用 | 编辑器用不到，不垫 | 同上 3.3 |
+| 不是安全上下文：没有 `crypto.subtle`、`navigator.clipboard` | 编辑、批注路径用不到；复制先走桥的 `window.coda.copy`，没有再用 `execCommand('copy')` | 同上 3.5 |
+| 视图不能整页重载，框架只能导航回入口地址 | 「换一个白板」「重新打开」用 `location.replace(入口地址)`，被挡时提示关掉视图（`view/host/reload.mjs`） | 同上 3.7 |
+| 桥能 `copy`（写文字）、`close`（关视图）；`paste` 只读文字，只在用户手势里可用 | 复制走桥；Finder 复制的图片只有路径，经模块的 paste 服务按路径读 | Coda `docs/plugins.md`「视图」的桥表；[issue 草稿 6](coda-issues/6-plugin-view-workers-and-secure-context.md) 的补充 |
+| 模块不能指望关停时写回：宿主在装、更新、停用插件时重启，`deactivate` 两秒后就被杀，进程崩溃更没有机会 | 预写日志恢复（第 4 节） | Coda `docs/plugins.md`「插件宿主」；[module-api.md](module-api.md) 第 6 节 |
+| Mac 上服务流式回答里一次大的写出（约 96 KB），末尾要等这条流后面另有一次写出才交给页面（iPhone 没有；卡在哪一层、冲刷块为什么时灵时不灵还不知道） | 快照只经 `GET /snapshot` 取，事件流不带快照、连上先发一个小 `ping`，续不上发 `reset`；启动只等请求来的快照（`view/host/capabilities/db.mjs`）。每批事件后补一个冲刷块（`lib/service.mjs`），心跳 10 秒（`lib/buffer.mjs`），冲刷块没起作用时末尾最多晚到约 10 秒；测试台的 Mac 跑法照这个模拟（一次写出超过 32 KB 时压住末尾，等下一次单独的写出） | [issue 草稿 7](coda-issues/7-mac-stream-large-write-tail-held.md) |
+| `coda.serve` 的 `caller` 不说明是哪个会话 | 视图在请求里给会话，模块按会话的工作目录核对 | [issue 草稿 1](coda-issues/1-file-viewer-write-back.md) |
+
+## 8. 编辑器
+
+- **来源**：[Open Artifacts](https://github.com/openartifactsai/open-artifacts) Release 0.26.3（提交 `d1bcf6a9`），Apache-2.0。源码在 `vendor/open-artifacts/`，从 2026-12-11 起由本仓库直接修改。
+- **Apache-2.0 的做法**：
+  - `LICENSE`、`NOTICE` 和原有版权声明不动；
+  - 改过的文件第一行写 `// 已修改（Coda Artifacts）：…`；
+  - 全部改动记在 `vendor/open-artifacts/CHANGES.md`；
+  - 产物（`plugin/view/editor/`、`plugin/lib/oa/`）带上 `LICENSE`、`NOTICE` 和改动清单，编辑器产物的每个 .js、.css 开头有 `/*!` 许可证注释。
+- **第三方许可**：
+  - `plugin/view/editor/licenses/`：构建时记下真正进了产物的 node_modules 包（含 Inter 字体、Vite 注入的代码），复制各自的许可原文，`licenses/README.md` 列出包、版本、许可。认不出许可来源、或找不到许可文件，构建失败。
+  - 预编译 WASM（`wasm-wb-geom`，里面有 Rust 标准库、wasm-bindgen 等）的声明在 `vendor/open-artifacts/packages/wasm-wb-geom/THIRD-PARTY-NOTICES.md`，复制成编辑器产物的 `licenses/wasm-wb-geom__THIRD-PARTY-NOTICES.md` 和 `plugin/lib/oa/wasm-wb-geom__THIRD-PARTY-NOTICES.md`（`board-core.mjs` 内嵌同一份 WASM）。
+- **构建**：`node scripts/build-editor.mjs` 出编辑器，`node scripts/build-board-core.mjs` 出模块用的 `board-core.mjs`。
+  - 依赖版本锁在 `build/package.json`、`build/package-lock.json`。两个脚本各自在 `.cache/editor-build/`、`.cache/core-build/` 组装工作副本并在里面 `npm ci`，不用 `build/node_modules`。
+  - 产物先在工作副本里做完整（许可注释、许可文件、`workers.json` 等），全部成功后才替换 `plugin/view/editor/`、`plugin/lib/oa/`；中途失败旧产物不动。
+  - 产物可复现，项目检查会比对（第 9 节）。
+- **裁掉的**：都是 Coda 里没有入口、或只为 OA 自己的外壳和服务存在的功能。从源头删掉，不用隐藏或开关，细节见 `vendor/open-artifacts/CHANGES.md`。插件目录从约 5.9 MiB（6082 KiB）降到约 3.9 MiB（4025 KiB，`coda plugin check` 的计法）。
+
+| 裁掉的 | 为什么 |
+| --- | --- |
+| 整板导出（PNG、GIF、MP4、JSON）和 7 个导出相关的包 | 只能由 OA 外壳的「导出」发起，Coda 里没有入口 |
+| 超限视频的压缩（mediabunny） | Coda 里用不上；去掉后产物和构建依赖不再带 mediabunny（MPL-2.0）。超过 20 MB 的视频直接不收 |
+| 白板计时器的界面 | 用不上；格式里的 `timer` 元素照样显示 |
+| 多人协作界面（在线成员、光标、跟随等） | Coda 里没有 OA 的 room |
+| OA 自己装运行时的路径（broker、本地 provider） | 运行时由宿主装好（`window.openartifacts`），这条路走不到，还带着一处 `location.reload` |
+| 只给 OA 外壳录帧用的样式（`html[data-frame-capture]`） | 只有 OA 外壳录视频帧时才设 |
+
+- **以后要加回导出 PNG**，需要：
+  - 恢复 `export.ts`、`png.ts` 和 PNG 优化用的 `wasm-export`（它的 Worker 要进 `workers.json`）；
+  - 一个发起导出的入口（外壳菜单）；
+  - 保存的去处：宿主现在不给编辑器 `downloads` 能力（随整板导出一起去掉），要加回它，`save` 经模块写进工作目录，或等平台提供保存文件的桥方法。
+
+## 9. 检查
+
+`.coda/workflows/check.bpmn` 加入挂点 `check`，开发流程每一块审查前对提交跑一遍：
+
+1. 单元测试；
+2. 插件检查；
+3. 从源码重建编辑器和 `board-core.mjs`（两个构建脚本自己装依赖，要能连 npm 源），`git status` 要干净；
+4. 测试台默认跑法（Mac，含事件流里一次写出超过 32 KB 时压住末尾、等下一次单独写出的模拟）：要本机的 Google Chrome（`/Applications` 下，或 `CHROME_PATH`），所以这一步写 `coda:runsOn="darwin"`：在不是 macOS 的电脑上，运行到这一步一开始就失败并说明缺什么；是 macOS 但找不到 Chrome，测试台报错失败。都不会误判为通过。
+
+任何一步退出码不为 0，整个检查失败。
+
+测试台的 `--ios`、`--webkit-limits` 两种跑法不在流程里，改视图时手动跑。

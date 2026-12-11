@@ -1,0 +1,123 @@
+# 改动清单
+
+本目录的 OA 源码以上游 Release 0.26.3（提交 `d1bcf6a9bbd1498fe7dfeeb567f11e59b1acb954`）为起点，之后由 Coda Artifacts 直接修改。这里列出相对起点的全部改动。
+
+- Open Artifacts 以 Apache-2.0 许可发布（见 `LICENSE`、`NOTICE`，Copyright 2026 Jim Liu 宝玉）。
+- 改过的文件第一行都有一句 `// 已修改（Coda Artifacts）：…`，说明改了什么并指向本清单。
+- 新增的文件第一行写 `// 已修改（Coda Artifacts）：新增文件。…`。
+- 原有的版权声明、`LICENSE`、`NOTICE` 不动。构建产物（`plugin/view/editor/`、`plugin/lib/oa/`）带上 `LICENSE`、`NOTICE` 和本清单，编辑器产物的每个 .js、.css 开头另有一段 `/*!` 许可证注释。
+- 核对哪些文件改过：`git diff --stat 5f66412 -- vendor/open-artifacts/packages`（5f66412 是开始直接修改前的最后一个提交，那时 `packages/` 与上游逐字节一致）。
+
+## 2026-12-12：裁剪编辑器
+
+去掉在 Coda 里用不上的功能，从源头删：删掉功能的模块、它的导入和登记、只为它存在的类型、状态、菜单项和样式，产物里不再有它的代码。不用 CSS 隐藏、开关或空实现。白板的核心编辑、批注、版本面板、Ask、图片（含裁剪）、箭头不动。
+
+JSON 文件（`package.json`）没法写注释，改动只记在这里。
+
+### 整板导出（PNG、GIF、MP4、JSON）
+
+只能由 OA 外壳的「导出」发起（`onShellCommand('export_format')`），Coda 里没有这个入口。
+
+- 删掉 `whiteboard-editor/src/services/export.ts`、`services/export-formats.ts`、`services/bench.ts`（OA 的基准测试钩子，也调导出），以及 `export/png.ts`、`gif.ts`、`mp4.ts`、`board-file.ts`、`flow-frames.ts`、`file-budget.ts`。`services/boot.ts` 不再启动它们。
+- 版本预览要用的 `faceNameResolver` 挪到新文件 `services/face-names.ts`。版本预览画图用的 `export/paint.ts`、`frame.ts`、`images.ts`、`drawn-svg.ts`、`look.ts` 等留着。
+- 删掉 7 个包：`motion-export`、`motion-core`、`motion-audio`、`motion-stage`、`server-sdk`、`wasm-motion`、`wasm-export`。`whiteboard-editor/package.json` 去掉对它们的依赖。
+- 删掉 `editor-kit/src/downloads.ts`（`saveFile`，只给导出用）。编辑器的会话不再要 `downloads` 能力。
+- `editor-kit/src/session.ts` 删掉 `hostAbilities`、`mayExportHere`（按 `downloads` 能力推导谁能导出），`connectHost` 的权限直接取 `roleAbilities`；`roles.ts` 去掉只给它们用的 `canSaveToHost`。
+- 产物里少了 MP4 用的 mediabunny、GIF 用的 wasm-motion 和它的 Worker、PNG 优化与 PDF、ZIP 用的 wasm-export 和它的 Worker，以及视频帧用的 30 多个字体文件和它们的 OFL 许可文本。
+
+### 超限视频的压缩
+
+`editor-kit/src/video-shrink/`（Worker 里用 mediabunny 重新编码）和 `VideoShrinkNotice.tsx` 删掉，`editor-kit/package.json` 去掉对应的两个出口和对 mediabunny 的依赖。`whiteboard-editor/src/services/files.ts` 里超过 20 MB 的视频直接不收（Coda 的视图没有 WebCodecs，本来就压不了）。
+
+### 白板计时器
+
+右上角 pill 里的计时器：倒计时、结束时的光晕、铃声、贴纸播放一次动画。
+
+- 删掉 `ui/Timer.tsx`、`services/chime.ts`、`lib/sticker-party.ts`。
+- `state/preferences.ts` 去掉铃声偏好，`ui/BoardPill.tsx` 去掉计时器按钮和「Timer chime」菜单项，`ui/StickerGlyph.tsx`、`elements/MediaViews.tsx` 去掉贴纸的一次性播放，`styles.css` 去掉计时器的样式。
+- 白板格式里的 `timer` 元素（`TimerView`）和 `board/timer` 文档留着：它们是格式的一部分，文件里有就照样显示。
+
+### 多人协作的界面
+
+在线成员、别人的光标和选中框、别人正在画的笔画和箭头、光标聊天、跟随别人和「Follow me」、别人的上传占位、经 room 共享的请求。
+
+- 删掉 `collab/` 下的 `presence.ts`、`presence-sender.ts`、`peers.ts`、`colors.ts`、`follow.ts`、`follow-rules.ts`、`cursor-chat.ts`、`live-gestures.ts`、`gesture-wire.ts`、`peer-hands.ts`、`upload-wire.ts`、`PeerCursors.tsx`、`PeerSketches.tsx`、`CursorChatBox.tsx`，以及 `state/presence.ts`、`state/shown.ts`（把别人进行中的手势叠在白板上画、滑回原位）。
+- `collab/publish-context.ts` 换成 `collab/current-view-context.ts`：视图上下文不再经 `room.presence` 发布，请求发出时现取，随请求交给宿主。
+- 调用方：
+  - `collab/index.ts`、`CollabBoardLayer.tsx`、`CollabOverlay.tsx`、`CollabChrome.tsx`、`asks.ts`、`ask-status.ts`、`claim-frames.ts`、`hooks.ts`（这一页的颜色就是头像色）、`uploads.ts`、`UploadPlaceholders.tsx`、`EmptyBoard.tsx`、`empty-tips.ts`、`tip-scenes.ts`（光标聊天的提示和动画）、`AskPanel.tsx`。
+  - `elements/ElementsLayer.tsx`、`elements/hooks.ts`（直接按存储的白板画）、`elements/MediaViews.tsx`、`selection/AreaMarquee.tsx`、`services/auto-fit.ts`、`services/follow-agent.ts`、`services/session.ts`（不再要 `room`，去掉 `peerId`）、`services/face-names.ts`、`ui/BoardPill.tsx`（「Follow」「Follow me」菜单项）、`collab.css`（对应样式）。
+  - 注释：`state/board.ts`、`state/selection.ts`、`state/camera.ts`、`canvas/BoardSurface.tsx`。
+- editor-kit：
+  - `follow.ts` 去掉 `held`、`heldChanged`（看板者跟随别人时暂停跟随 agent）。
+  - `collab/comments.ts` 的 @ 名单不再从 room 取在线的人和成员，`followPeople` 改为只问宿主看板者是谁的 `learnViewer`；`CommentViews.tsx` 跟着改。
+  - 删掉 `collab/presence.ts`（经 room 的在线状态）、`collab/PresenceViews.tsx`（别人的光标、选中框、头像），`index.ts`、`react.ts` 不再导出它们。白板的头像色用的 `collab/peer-colors.ts` 留着。
+- 宿主（`plugin/view/host/capabilities/index.mjs`）不再给 `room`、`downloads` 能力。
+
+### OA 自己装运行时的路径
+
+`editor-kit/src/session.ts` 的 `connectHost` 原来调 `installRuntime(createPageProvider())`：宿主没装运行时的话，经 OA 外壳中转（`broker.ts`），或连 OA 的本地类型服务（`local-provider.ts`，访问权变了时调 `location.reload()`）。Coda 的视图在编辑器加载前就装好 `window.openartifacts`，这条路走不到。
+
+- `connectHost` 改为只用宿主装好的运行时（`runtime/src/client.ts` 新导出的 `installedRuntime`），没有就报错。
+- 删掉 `runtime/src/broker.ts`、`local-provider.ts`，以及 `client.ts` 里的 `createRuntime`、`installRuntime` 和提供者接口。
+
+### 只给 OA 外壳录帧用的样式
+
+`html[data-frame-capture]` 只由 OA 外壳录视频帧时设置。删掉 `styles.css`、`collab/collab.css`、`find/find.css` 里的这几条。
+
+### 许可证
+
+- mediabunny（MPL-2.0）不再进产物，也不再是构建依赖（`build/package.json`、`build/package-lock.json` 去掉它和只给它用的 `@types/dom-webcodecs`、`@types/dom-mediacapture-transform`、`tslib`）。
+- 产物里原来随视频帧字体带的 `assets/*-OFL-*.txt` 随字体一起没了。
+- 第三方许可原文随产物分发（构建脚本改动，不是 OA 源码改动）：`scripts/build-editor.mjs` 构建时记下真正进了产物的 node_modules 包，把每个包的许可文件复制到 `plugin/view/editor/licenses/`，并写 `licenses/README.md` 列出包、版本、许可。找不到许可文件就构建失败。
+  - 字体：产物里只有 Inter（`@fontsource-variable/inter` 5.3.0，OFL-1.1），许可原文在 `licenses/fontsource-variable__inter.txt`。裁剪前也带着它，但没附许可文本。
+  - 代码：React、react-dom、scheduler、use-sync-external-store、Base UI（react、utils）、Floating UI（core、dom、react-dom、utils）、clsx、zustand、Tailwind（生成的样式）是 MIT，lucide-react 是 ISC。压缩后它们原来的许可注释没了，现在都有原文。
+  - 别的资源：贴纸用的 Noto 表情图运行时从 fonts.gstatic.com 取（视图的 CSP 不放行，实际取不到），不在产物里；产物里的 `data:image/svg+xml` 是代码里拼出来的图标，没有单独的许可要求。
+  - Vite 注入的代码：产物里有 Vite 的虚拟模块 `vite/modulepreload-polyfill.js`、`vite/preload-helper.js`，以及 Vite 内置的 @rollup/plugin-commonjs 注入的 `commonjsHelpers.js`，都算在 `vite` 名下，许可原文取 `build/node_modules/vite/LICENSE.md`（MIT；@rollup/plugin-commonjs 的声明在它里面）。modulepreload polyfill 改编自 es-module-shims（MIT），Vite 的许可文件里没有它的声明，构建脚本在 `licenses/vite.txt` 末尾补上 es-module-shims 的 MIT 原文。
+  - 预编译的 WASM：新增 `packages/wasm-wb-geom/THIRD-PARTY-NOTICES.md`，列出 `generated/` 下 WASM 里的第三方代码：Rust 标准库（core、alloc、std，rustc 1.99.1，版权方照 Rust 的 `COPYRIGHT`）和 `std` 带进来的 hashbrown 0.17.1、dlmalloc 0.2.14，以及 wasm-bindgen 0.2.117，都是 MIT OR Apache-2.0，附两种许可原文。这份清单是从 WASM 字节里认出的来源（`producers` 段和内嵌的源码路径）整理的，本仓库没有这个 crate 的 Rust 源码和 Cargo.lock，没法从依赖清单核对。编辑器产物用到 wasm-wb-geom 时构建脚本把它复制成 `licenses/wasm-wb-geom__THIRD-PARTY-NOTICES.md`；`plugin/lib/oa/board-core.mjs` 也内嵌同一份 WASM 字节，`scripts/build-board-core.mjs` 把它带进 `plugin/lib/oa/`。
+  - 认不出许可来源就构建失败：产物里每个模块要么来自 node_modules 包、要么是 OA 自己的 `packages/`、要么是 Vite 的虚拟模块，别的一律报错。
+- OA 的 `LICENSE`、`NOTICE` 原文不变。
+
+## 2026-12-12：iPhone 上的版本面板，复制走 Coda 的桥
+
+| 文件 | 改动 |
+| --- | --- |
+| `packages/whiteboard-editor/src/styles.css` | 窄屏（≤ 640 px）预览旧版本时，版本面板收成矮抽屉（`--wb-history-drawer`，30dvh），预览区在它上面结束（`margin-bottom`），预览画面不再被面板盖住。宽屏不变。 |
+| `packages/editor-kit/src/clipboard.ts` | 复制文字先经 Coda 视图桥的 `window.coda.copy(text)`（`copyThroughBridge`），在不是安全上下文的视图里也能把文字放进本设备的剪贴板。`writeClipboardText` 先走桥，没有桥或桥失败再走原来的路（剪贴板接口、外壳、复制命令）；`writeClipboard` 只有 `text/plain` 时也先走桥。受影响的是「Copy link to item」和链接卡片的「Copy link」。 |
+| `packages/whiteboard-editor/src/services/clipboard.ts` | 菜单的「Copy」「Cut」改用 editor-kit 的 `copyWithCommand`，删掉 OA 自己的那份复制命令实现（`copyThroughCommand`），只留一套。删掉没有任何地方调用的 `copySelectionAsText`。白板的复制、剪切要写带元素的 HTML，桥只能写文字，所以照旧走浏览器的复制命令和 copy 事件。 |
+
+## 2026-12-11：编辑器改造（保存栏提示、版本面板、剪贴板、粘贴图片）
+
+### 保存状态交给外壳
+
+| 文件 | 改动 |
+| --- | --- |
+| `packages/whiteboard-editor/src/ui/BoardPill.tsx` | 去掉右上角 pill 里的保存状态（`SaveStatus`：保存中、离线、出错、存不了的图标）。保存状态由外壳栏显示，见 `docs/design.md` 第 10 节。 |
+| `packages/live-store/src/engine.ts` | 快照加 `parked`：搁置、不再重试的文档（存储拒收或编码器挡下，且还有改动没写），按路径排序；不变时是同一个数组。判断和状态（`status: 'error'`）用的是同一条规则，所以撤销那处改动后它随之消失。 |
+| `packages/whiteboard-editor/src/services/host-sync.ts`（新增） | 把同步状态（`status`、`pending`、`parked`）交给宿主页面：变了就发 window 事件 `openartifacts:sync`，最新的一份也放在 `window.__openArtifactsSync`。 |
+| `packages/whiteboard-editor/src/services/sync.ts` | 每次发布快照时调 `reportHostSync`。 |
+
+外壳（`plugin/view/host/save-state.mjs`、`shell.mjs`）据此显示「有 N 处改动模块没收下」，不再按被拒的整批写自己记路径（GitHub issue #2）。
+
+### 版本面板
+
+| 文件 | 改动 |
+| --- | --- |
+| `packages/runtime/src/capabilities.ts` | `HistoryCapability` 加可选的 `scope()`、`setScope(scope)` 和类型 `HistoryScope`（`'session'`、`'all'`）。没有它们的宿主照旧。 |
+| `packages/ui/src/history.tsx` | `HistoryPanel` 加可选的 `scope` 属性（`HistoryPanelScope`）：列表上方一排切换按钮（`data-history-scope`，每个按钮 `data-scope`、`aria-pressed`）。 |
+| `packages/whiteboard-editor/src/ui/VersionHistory.tsx` | history 能力有 `scope` 时，面板显示「本会话 / 全部」切换（中文；面板其余部分仍是英文）。 |
+| `packages/whiteboard-editor/src/services/version-history.ts` | 「恢复选中元素」（`restorePickedElements`）改走 `history.restore(n, ['db/elements/<id>', …])`：先把本页没写出的改动写出，再由宿主做局部恢复，版本里记上 `restoredFrom`。原来是本页的一步可撤销改动，版本里看不出是恢复。新增 `elementHistoryPaths`。 |
+| `packages/ui/src/layout.tsx` | 提示（toast）的层级从 1100 降到 950：在菜单、弹出层（1000）之下，仍在对话框（900、901）之上。原来右下角的提示（如「Sent to the agent」）会盖住缩放菜单最下面的「Version history」。 |
+
+已知：恢复一个现在已删掉的元素时，只写回它自己的文档，不动 `board/meta` 里的顺序，它会排在最上层。
+
+### 剪贴板和粘贴图片
+
+| 文件 | 改动 |
+| --- | --- |
+| `packages/editor-kit/src/clipboard.ts` | 新增 `copyWithCommand`：经 `document.execCommand('copy')` 写文字格式（`text/plain`、`text/html`）。`writeClipboardText` 在没有 `navigator.clipboard`（不是安全上下文，如 Coda 的插件视图）或浏览器拒绝时改用它；`writeClipboard` 只有文字格式时也用它。白板的「Copy」「Cut」原本就经复制命令，不受影响；受影响的是「Copy link to item」、链接卡片的「Copy link」。 |
+| `packages/whiteboard-editor/src/lib/pasted-paths.ts`（新增） | `pastedPicturePaths`：粘贴的文字是不是图片文件的路径（一行一个：绝对路径、`file://` 地址、相对路径）。 |
+| `packages/whiteboard-editor/src/services/clipboard.ts` | 粘贴的文字是图片路径时：剪贴板里另有图片文件就插入文件；没有就经宿主的 `localFiles.readImage(path)`（Coda Artifacts 的模块按路径读会话工作目录里的图片）读出来插入；一张都读不出就照旧当文字贴。Mac 上在 Finder 里复制图片，剪贴板里只有路径。 |
+
+## 2026-12-10：复制进本仓库
+
+起点。复制的文件（根目录的 `LICENSE`、`NOTICE`、`tsconfig.json` 和 `packages/`，共 961 个）与上游逐字节一致，见 `SOURCE.md`。

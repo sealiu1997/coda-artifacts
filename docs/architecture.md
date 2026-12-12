@@ -263,8 +263,11 @@ agent 经协议的操作和流使用插件，会话里的工具名是 `<命名�
 1. 单元测试；
 2. 插件检查；
 3. 从源码重建编辑器和 `board-core.mjs`（两个构建脚本自己装依赖，要能连 npm 源），`git status` 要干净；
-4. 测试台默认跑法（Mac，含事件流里一次写出超过 32 KB 时压住末尾、等下一次单独写出的模拟）：要本机的 Google Chrome（`/Applications` 下，或 `CHROME_PATH`），所以这一步写 `coda:runsOn="darwin"`：在不是 macOS 的电脑上，运行到这一步一开始就失败并说明缺什么；是 macOS 但找不到 Chrome，测试台报错失败。都不会误判为通过。
+4. 测试台默认跑法（Mac，含事件流里一次写出超过 32 KB 时压住末尾、等下一次单独写出的模拟）：要本机的 Google Chrome（`/Applications` 下，或 `CHROME_PATH`），所以这一步写 `coda:runsOn="darwin"`：在不是 macOS 的电脑上，运行到这一步一开始就失败并说明缺什么；是 macOS 但找不到 Chrome，测试台报错失败。都不会误判为通过；
+5. 测试台 iPhone 尺寸跑法（`--ios`）：同样写 `coda:runsOn="darwin"`，排在默认跑法之后串行跑，因为两次共用一个浏览器数据目录。
 
 任何一步退出码不为 0，整个检查失败。
 
-测试台的 `--ios`、`--webkit-limits` 两种跑法不在流程里，改视图时手动跑。
+测试台的 `--webkit-limits` 跑法不在流程里，改视图时手动跑。
+
+测试台依赖本机自动升级的 Chrome（启动时打印版本）。2026-12-12 Chrome 158 升到 159，`--ios` 有 30 项不通过：新版本下用 `Emulation.setDeviceMetricsOverride` 模拟 3 倍像素比时，跨进程的沙箱 iframe（视图）的布局视口被多除了一次 3，只有 130×281 CSS 像素（已核实：实测，视图里量到的值），点击落到工具栏按钮上。已改成用启动参数 `--force-device-scale-factor=3` 给像素比，`setDeviceMetricsOverride` 的像素比填 0（不覆盖），并在 `--ios` 开头自检视图的尺寸和像素比：不是 390×844、3 就立刻失败退出，不再跑出几十项连带不通过。

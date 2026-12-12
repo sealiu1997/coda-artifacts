@@ -42,7 +42,9 @@
 // 诊断报告（手动、自动）都带事件流每条连接的时序。
 //
 // 用法：node scripts/harness.mjs [--ios] [--insecure] [--webkit-limits] [--keep]
-//   --ios   页面的 coda.platform 报 ios，按 iPhone 尺寸模拟（诊断文件名带 iphone），事件流不压
+//   --ios   页面的 coda.platform 报 ios，按 iPhone 尺寸（390×844、像素比 3，像素比由启动参数给）跑（诊断文件名带 iphone），事件流不压；
+//           视图加载后先自检视图量到的尺寸和像素比，对不上就立刻失败退出（退出码 1）。
+//   开头都会打印 Chrome 的版本。
 //   --insecure  视图从 http://coda-harness.test（映射到 127.0.0.1）加载，不是安全上下文
 //   --webkit-limits  复刻真机（Mac、iPhone 的 WKWebView）上 Chrome 没有的限制，见 WEBKIT_LIMITS：
 //           非 blob 地址的 Worker 构造照常返回、随后报 error 事件（真机就是这样，不同步抛错）；
@@ -73,6 +75,9 @@ const PROFILE = join(WORK, 'chrome-profile');
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const ENTRY = 'view/index.html';
 const IOS = process.argv.includes('--ios');
+const IOS_WIDTH = 390;
+const IOS_HEIGHT = 844;
+const IOS_SCALE = 3;
 const KEEP = process.argv.includes('--keep');
 const LIMITS = process.argv.includes('--webkit-limits');
 const HOST = process.argv.includes('--insecure') || LIMITS ? 'coda-harness.test' : '127.0.0.1';
@@ -679,7 +684,19 @@ async function editorChecks(h) {
     await h.mouseClick(at);
     await h.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'right', buttons: 2, clickCount: 1 }, h.viewInput());
     await h.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'right', buttons: 0, clickCount: 1 }, h.viewInput());
-    await clickDeep(h, '[role^="menuitem"]', label);
+    if (IOS) {
+      // 只在 iPhone 跑法这样做：Chrome 159 下的 --ios，菜单刚弹出的一小段时间里会忽略点击（点早了，菜单一直开着，复制走桥就超时）。
+      // 所以先等 0.7 秒再点；点完菜单项还在就再点，最多 3 次。其他跑法没复现过，照原样点一次。
+      const menuItemShown = () => h.evaluate(h.view(), `${h.DEEP}('[role^="menuitem"]').some((node) => ${label instanceof RegExp ? `new RegExp(${JSON.stringify(label.source)}).test(node.textContent.trim())` : `node.textContent.includes(${JSON.stringify(label)})`})`);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await sleep(attempt === 1 ? 700 : 0);
+        await clickDeep(h, '[role^="menuitem"]', label);
+        const closed = await h.until('点完菜单项，菜单项消失', async () => !(await menuItemShown()), 1500).then(() => true, () => false);
+        if (closed) break;
+      }
+    } else {
+      await clickDeep(h, '[role^="menuitem"]', label);
+    }
     // 点了菜单项，菜单项马上就没了，弹出层却还在收起、焦点也还在它上面：这时的按键落在菜单里，白板不接（OA 的键盘处理不管菜单里的按键）。
     // 所以等焦点离开菜单，后面的按键才落到白板上。
     await h.until('右键菜单关了、焦点离开了它', () => h.evaluate(h.view(), `(() => {
@@ -857,7 +874,10 @@ try {
   chrome = spawn(CHROME, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check',
     `--host-resolver-rules=MAP ${HOST} 127.0.0.1`,
-    '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1200,800', 'about:blank',
+    '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1200,800',
+    // iPhone 的 3 倍像素比由浏览器本身给，不用 Emulation.setDeviceMetricsOverride 模拟（见下面 IOS 的那一行）。
+    ...(IOS ? [`--force-device-scale-factor=${IOS_SCALE}`] : []),
+    'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   // 立刻记下它的结束：起不来（error）和退出（含被信号终止）都算，清理时等它。
   chromeExited = new Promise((resolve) => {
@@ -879,6 +899,7 @@ try {
   });
   const cdp = connect(wsUrl);
   await cdp.opened;
+  log(`Chrome：${(await cdp.send('Browser.getVersion')).product}`);
 
   // 每个 target（页面、跨进程的 iframe、Worker）都收集异常和执行上下文。
   const exceptions = [];
@@ -910,7 +931,10 @@ try {
   await cdp.send('Page.enable', {}, page);
   await cdp.send('Runtime.enable', {}, page);
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, page);
-  if (IOS) await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, page);
+  // deviceScaleFactor 填 0 = 不覆盖像素比，沿用启动参数 --force-device-scale-factor 给的 3。
+  // 不能在这里填 3：Chrome 159 起，模拟 3 倍像素比时跨进程的沙箱 iframe（视图）的布局视口会被多除一次 3（只有 130×281，宿主页正常是 390×844），
+  // 白板挤在一个很小的窗口里，按元素中心算出的点击落到工具栏按钮上（2026-12-12 Chrome 158 升到 159 时 --ios 有 30 项不通过，就是这个原因）。
+  if (IOS) await cdp.send('Emulation.setDeviceMetricsOverride', { width: IOS_WIDTH, height: IOS_HEIGHT, deviceScaleFactor: 0, mobile: true }, page);
   await cdp.send('Page.navigate', { url: `${ORIGIN}/` }, page);
 
   // 找视图（沙箱 iframe）的主执行上下文。
@@ -942,12 +966,24 @@ try {
     }
   })()`);
   let viewContext = await findView();
+  if (IOS) {
+    // 自检：视图量到的尺寸和像素比不是 iPhone 的，后面按元素中心算的点击都会落错地方，几十项会连带不通过，所以不往下跑。
+    const measured = await evaluate(viewContext, '({ width: innerWidth, height: innerHeight, ratio: devicePixelRatio })');
+    if (measured.width !== IOS_WIDTH || measured.height !== IOS_HEIGHT || measured.ratio !== IOS_SCALE) {
+      throw new Error(`iPhone 跑法的自检不通过：视图里量到 innerWidth×innerHeight = ${measured.width}×${measured.height}，devicePixelRatio = ${measured.ratio}；`
+        + `期望 ${IOS_WIDTH}×${IOS_HEIGHT}、像素比 ${IOS_SCALE}。可能是 Chrome 的版本变了（本机这次是 ${(await cdp.send('Browser.getVersion')).product}），`
+        + '它对跨进程 iframe 的视口换算和以前不一样；先对照上面「Chrome：」那一行，再看启动参数 --force-device-scale-factor 和 Emulation.setDeviceMetricsOverride 的写法。后面的项目没有跑。');
+    }
+    log(`iPhone 跑法自检：视图 ${measured.width}×${measured.height}，像素比 ${measured.ratio}`);
+  }
   await recordPointer(viewContext);
   log(`测试台：${ORIGIN}/（视图 ${viewUrl}，来源 ${await evaluate(viewContext, 'self.origin')}，${IOS ? 'iPhone 尺寸，platform=ios' : 'Mac，platform=mac'}；工作目录 ${WORKSPACE}；鼠标事件发给${viewContext.sessionId ? '视图自己的会话' : '宿主页'}）`);
 
   // 鼠标事件直接发给视图（沙箱 iframe 是跨进程的，有自己的 CDP 会话），坐标就是视图里的 CSS 像素（iframe 铺满宿主页，和页面坐标相同）。
-  // 不经宿主页转发：--ios 模拟 3 倍像素比时，Chrome 偶尔把转发进 iframe 的按下事件的坐标按 1/3 换算（拖动时按下落到空白处、变成框选，
-  // 松开却在对的位置），拖动就没写进模块。视图和宿主页同进程时没有自己的会话，照旧发给宿主页。
+  // 不经宿主页转发：转发进跨进程 iframe 的事件要经宿主页换算坐标，3 倍像素比下早先见过按下事件的坐标被按 1/3 换算（拖动时按下落到空白处、变成框选，
+  // 松开却在对的位置），拖动就没写进模块；直接发给视图自己的会话就绕开这一层。这条做法保留。
+  // （2026-12-12 Chrome 159 下 --ios 大面积不通过的原因是另一回事：模拟像素比让视图的视口只有 130×281，见 setDeviceMetricsOverride 处；开头有自检。）
+  // 视图和宿主页同进程时没有自己的会话，照旧发给宿主页。
   const viewInput = () => viewContext.sessionId ?? page;
   const mouseClick = async ({ x, y }, count = 1) => {
     const mouse = (type, clickCount) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount }, viewInput());

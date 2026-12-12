@@ -1,8 +1,5 @@
+// 已修改（Coda Artifacts）：原型 SVG 原样显示，只有解码或 XML 失败才显示占位图，见 CHANGES.md。
 /**
- * Agent drawings (base64 SVG images) as the exporter draws them: vetted
- * first (a drawing with parts the board does not know becomes the
- * "unreadable drawing" placeholder), then given the board's pen.
- *
  * Drawings that paint in `currentColor` get the pen's color: dark ink on
  * light boards, light chalk on dark ones. Unless a drawing asks for the
  * `clean` look, solid fills become marker hatching and thin strokes become
@@ -22,8 +19,6 @@ import {
   MAX_SVG_SOURCE_CHARS,
   SVG_GEOMETRY_ATTRIBUTES,
   SVG_NAMESPACE,
-  SVG_VET_CACHE_MAX_CHARS,
-  UNREADABLE_DRAWING_SVG,
   blueprintDrawnSvg,
   brushSvgStrokes,
   comicDrawnSvg,
@@ -32,19 +27,26 @@ import {
   drawingLookRenderer,
   imageDrawingLook,
   hatchSvgFills,
-  isSvgBase64DataUrl,
   layerSvgForContrast,
   parseSvgTree,
+  parseXml,
   serializeXml,
   sketchDrawnSvg,
   svgToBase64DataUrl,
-  unknownSvgParts,
+  svgTextToBase64DataUrl,
   type ColorScheme,
   type DrawingStyle,
   type ImageElement,
   type XmlAttribute,
   type XmlElement,
 } from '@openartifactsai/whiteboard-core';
+
+const SVG_CACHE_MAX_CHARS = 4 * 1024 * 1024;
+
+export const UNREADABLE_DRAWING_SVG =
+  `<svg xmlns="${SVG_NAMESPACE}"><rect width="100%" height="100%" rx="8" fill="#878787" fill-opacity=".12"/>` +
+  '<svg x="50%" y="50%" overflow="visible"><g fill="none" stroke="#878787" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<rect x="-16" y="-12" width="32" height="24" rx="3"/><path d="M-16 7l9-9 7 7 5-4 11 9M-20 16 20-16"/></g></svg></svg>';
 
 /** The pen a drawing is drawn with: `ink` on light paper, `chalk` on dark. */
 export type DrawnPen = 'ink' | 'chalk';
@@ -182,7 +184,7 @@ interface RestylableDrawing {
 }
 
 /**
- * Parses a vetted drawing for restyling: empty text, titles and
+ * Parses a drawing for restyling: empty text, titles and
  * descriptions dropped, simple `style` attributes inlined and paint
  * colors written as hex. `undefined` when the drawing is too big, animated
  * or already layered by the board.
@@ -197,7 +199,7 @@ export function parseRestylableDrawnSvg(svg: string): RestylableDrawing | undefi
     else if (empty && /^(?:title|desc|metadata)$/.test(node.localName)) node.remove();
   }
   const nodes = root.descendants();
-  if (nodes.length > MAX_RESTYLABLE_ELEMENTS || nodes.some((node) => node.namespaceURI !== SVG_NAMESPACE || /^(?:style|set|animate.*|discard)$/.test(node.localName))) return undefined;
+  if (nodes.length > MAX_RESTYLABLE_ELEMENTS || nodes.some((node) => node.namespaceURI !== SVG_NAMESPACE || !RESTYLABLE_TAGS.has(node.localName))) return undefined;
   const all = [root, ...nodes];
   const cuts = drawingCutParts(root);
   const hasReferences = all.some((node) => node.attributes.some((attribute) => /href$/i.test(attribute.name) || /url\(|\\/i.test(attribute.value)));
@@ -221,7 +223,7 @@ export function parseRestylableDrawnSvg(svg: string): RestylableDrawing | undefi
   const shut = new Set(
     all.filter(
       (node) =>
-        (node !== root && (!RESTYLABLE_TAGS.has(node.localName) || (node.localName !== 'g' && node.childElementCount > 0))) ||
+        (node !== root && node.localName !== 'g' && node.childElementCount > 0) ||
         node.attributes.some((attribute) => isUnsafe(attribute, node)),
     ),
   );
@@ -235,9 +237,9 @@ function penColor(pen: DrawnPen): string {
 }
 
 /**
- * A vetted drawing with the pen applied. Drawings that do not paint in
+ * A drawing with the pen applied. Drawings that do not paint in
  * `currentColor`, or pick their own `color`, stay as they are; drawings the
- * restyling cannot read just get the pen color.
+ * restyling cannot read keep their original appearance.
  */
 export function applyPenToDrawnSvg(svg: string, pen: DrawnPen): string {
   const openTag = /currentcolor/i.test(svg) ? SVG_OPEN_TAG_PATTERN.exec(svg)?.[0] : undefined;
@@ -246,7 +248,7 @@ export function applyPenToDrawnSvg(svg: string, pen: DrawnPen): string {
   const fallback = `<svg color="${color}"${svg.slice(4)}`;
   try {
     const drawing = parseRestylableDrawnSvg(svg);
-    if (drawing === undefined) return fallback;
+    if (drawing === undefined) return svg;
     const { root, shut } = drawing;
     root.setAttribute('color', color);
     const restyled = root.getAttribute('data-look') !== 'clean' && [hatchSvgFills(root, shut), brushSvgStrokes(root, shut)].includes(true) ? serializeXml(root) : fallback;
@@ -260,23 +262,33 @@ export function applyPenToDrawnSvg(svg: string, pen: DrawnPen): string {
   }
 }
 
-/** Restyled sources by pen, bounded by {@link SVG_VET_CACHE_MAX_CHARS}. */
+/** Restyled sources by pen, bounded by {@link SVG_CACHE_MAX_CHARS}. */
 const penCache: Record<DrawnPen, Map<string, string>> = { ink: new Map(), chalk: new Map() };
 let penCacheChars = 0;
 
-/**
- * The image source to draw for `src` with a pen: drawings vetted and
- * restyled, everything else (pictures, uploads) unchanged.
- */
+function isSvgDocument(svg: string): boolean {
+  try {
+    const root = parseXml(svg);
+    return root.localName === 'svg' && root.namespaceURI === SVG_NAMESPACE;
+  } catch {
+    return false;
+  }
+}
+
+function drawingSource(src: string, apply: (svg: string) => string): string {
+  const svg = decodeSvgDataUrl(svgTextToBase64DataUrl(src) ?? src, true);
+  if (svg === undefined || !isSvgDocument(svg)) return svgToBase64DataUrl(UNREADABLE_DRAWING_SVG);
+  const themed = apply(svg);
+  return themed === svg ? src : svgToBase64DataUrl(themed);
+}
+
 export function drawnImageSrcForPen(src: string, pen: DrawnPen): string {
+  if (!src.startsWith('data:image/svg+xml')) return src;
   const cached = penCache[pen].get(src);
   if (cached !== undefined) return cached;
-  const svg = decodeSvgDataUrl(src);
-  if (svg === undefined && !isSvgBase64DataUrl(src)) return src;
-  const themed = svg === undefined || unknownSvgParts(svg).length > 0 ? UNREADABLE_DRAWING_SVG : applyPenToDrawnSvg(svg, pen);
-  const result = themed === svg ? src : svgToBase64DataUrl(themed);
+  const result = drawingSource(src, (svg) => applyPenToDrawnSvg(svg, pen));
   penCacheChars += src.length + result.length;
-  if (penCacheChars > SVG_VET_CACHE_MAX_CHARS) {
+  if (penCacheChars > SVG_CACHE_MAX_CHARS) {
     penCache.ink.clear();
     penCache.chalk.clear();
     penCacheChars = src.length + result.length;
@@ -294,7 +306,7 @@ function penScheme(pen: DrawnPen): ColorScheme {
 }
 
 /**
- * A vetted drawing in a style's look for a pen. `draft`, `comic` and
+ * A drawing in a style's look for a pen. `draft`, `comic` and
  * `blueprint` rewrite the drawing; `plain` and the painted looks draw it
  * with the pen (the painted looks are replaced once painted). A drawing a
  * look cannot rewrite draws plain.
@@ -315,21 +327,19 @@ export function applyLookToDrawnSvg(svg: string, look: DrawingStyle, pen: DrawnP
   }
 }
 
-/** Drawings in a look by look and pen, bounded by {@link SVG_VET_CACHE_MAX_CHARS}. */
+/** Drawings in a look by look and pen, bounded by {@link SVG_CACHE_MAX_CHARS}. */
 const lookCache = new Map<string, string>();
 let lookCacheChars = 0;
 
 /** The image source of a drawing in a style's look (pictures and uploads unchanged). */
 export function drawnImageSrcForLook(src: string, look: DrawingStyle, pen: DrawnPen): string {
+  if (!src.startsWith('data:image/svg+xml')) return src;
   const key = `${look}|${pen}|${src}`;
   const cached = lookCache.get(key);
   if (cached !== undefined) return cached;
-  const svg = decodeSvgDataUrl(src);
-  if (svg === undefined && !isSvgBase64DataUrl(src)) return src;
-  const themed = svg === undefined || unknownSvgParts(svg).length > 0 ? UNREADABLE_DRAWING_SVG : applyLookToDrawnSvg(svg, look, pen);
-  const result = themed === svg ? src : svgToBase64DataUrl(themed);
+  const result = drawingSource(src, (svg) => applyLookToDrawnSvg(svg, look, pen));
   lookCacheChars += src.length + result.length;
-  if (lookCacheChars > SVG_VET_CACHE_MAX_CHARS) {
+  if (lookCacheChars > SVG_CACHE_MAX_CHARS) {
     lookCache.clear();
     lookCacheChars = src.length + result.length;
   }

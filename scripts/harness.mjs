@@ -97,7 +97,7 @@ const NEWCOMER = 'harness-newcomer';
 // 端到端检查：每种跑法都做，都算关键项。
 const E2E = ['entry-empty', 'interaction', 'edit-create', 'edit-text', 'file-written', 'reopen', 'startup-fast', 'leave-confirm', 'leave-discard', 'external-edit', 'agent-write', 'conflict-notice', 'reconnect-replay', 'reconnect-reset',
   'comment-create', 'comment-send', 'delivery-status', 'tool-reply', 'tool-resolve', 'tool-write', 'history-identity', 'history-restore', 'history-panel',
-  'large-board-open', ...(IOS ? [] : ['large-change-held']), 'reopen-no-live-events', 'sessions-refresh', 'switch-board', 'open-by-path', 'file-gone', 'leave-over-gone', 'reload-dismiss', 'reopen-missing', 'reload-stuck', 'startup-slow',
+  'prototype-svg', 'large-board-open', ...(IOS ? [] : ['large-change-held']), 'reopen-no-live-events', 'sessions-refresh', 'switch-board', 'open-by-path', 'file-gone', 'leave-over-gone', 'reload-dismiss', 'reopen-missing', 'reload-stuck', 'startup-slow',
   // 编辑器改造（editorChecks）
   'parked-undo', 'editor-save-status', 'history-restore-picked', 'paste-path', 'copy-bridge', ...(LIMITS ? ['copy-fallback'] : []),
   ...(IOS ? ['history-panel-narrow'] : [])];
@@ -1728,6 +1728,19 @@ try {
   });
   await editorChecks(harness());
 
+  await step('prototype-svg', '带文字的原型 SVG 在画布里加载原图', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 728"><text x="12" y="40" font-family="sans-serif" style="fill:#456">原型</text></svg>';
+    const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+    const data = { type: 'image', x: 0, y: 0, w: 390, h: 728, src };
+    await buffer.write(fileId, [{ op: 'set', path: 'elements/prototype', data }], { actor: 'agent', session: SESSION });
+    const loaded = await until('原型图片加载完成', () => evaluate(viewContext, `(() => {
+      const img = document.querySelector('#root [data-wb-id="prototype"] img');
+      return img?.complete && img.naturalWidth > 0 && img.src;
+    })()`));
+    if (loaded !== src) throw new Error('原型 SVG 被替换成占位图或其他内容');
+    return '图片加载成功，src 与写入的 SVG 一致';
+  });
+
   // 启动不等事件流。重新载入视图（直接回到 sample.board.json），等启动完成，回答启动的各步。
   const reloadView = async () => {
     const stale = viewContext;
@@ -1736,7 +1749,7 @@ try {
     await recordPointer(viewContext);
     return until('启动完成', () => evaluate(viewContext, 'window.__codaArtifacts.boot?.done && window.__codaArtifacts.steps'), 15_000);
   };
-  // 大白板：加一张约 90 KB 的噪点图（OA 内嵌位图的上限是 100 KB 字符），快照超过 64 KB。快照经请求取，启动照样在上限内完成。
+  // 大白板：加一张约 90 KB 的噪点图，快照超过 64 KB。快照经请求取，启动照样在上限内完成。
   await step('large-board-open', '大白板（快照超过 64 KB）照样在启动上限内打开', async () => {
     const src = noisePng(150);
     await buffer.write(fileId, [{ op: 'set', path: 'elements/big', data: { type: 'image', x: 1600, y: 1600, w: 100, h: 100, src } }], { actor: 'agent', session: SESSION });

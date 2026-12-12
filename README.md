@@ -13,7 +13,7 @@ Coda 插件：把文件用 Artifacts 的方式打开。人和 Agent 在同一个
 | `plugin/` | 插件本身：清单 `package.json`、模块 `main.mjs`、`lib/`、视图 `view/`（宿主代码 `view/host/` 和编辑器产物 `view/editor/`）、技能 `skills/board/`、示例白板 `fixtures/sample.board.json`。发布到 npm 的就是这个目录 |
 | `vendor/open-artifacts/` | 我们维护的 Open Artifacts 源码（起点上游 0.26.3），编辑器和白板核心从这里构建，见 [vendor/open-artifacts/README.md](vendor/open-artifacts/README.md) |
 | `build/` | 构建编辑器和白板核心用的依赖清单（`package.json`、`package-lock.json`） |
-| `scripts/` | 构建脚本、测试台、公开版导出脚本 |
+| `scripts/` | 构建脚本、测试台 |
 | `test/` | 单元测试 |
 | `docs/` | 架构、设计、模块接口、界面原型、给 Coda 的 issue 草稿、视图沙箱实测记录 |
 
@@ -38,21 +38,22 @@ OA 源码、构建依赖和脚本留在插件目录外，不随插件安装。
 
 ## 测试和检查
 
-- `node --test 'test/*.test.mjs'`：单元测试（格式转换、缓冲层、入口服务（上次打开、按路径打开、能发批注的会话）、批注和投递文字、送达状态、视图启动的分步记录和等待上限、传输测试的服务和视图里的测量、自动留证据和诊断落盘、agent 工具、技能里的元素模板、版本、粘贴图片的服务、编辑器构建产物、公开版导出脚本，以及视图的 db、comments、history 能力接真实的模块）。不要在仓库根目录直接跑不带参数的 `node --test`：它会把 `vendor/` 里的 `hit-test.ts` 当成测试文件；传目录（`node --test test/`）也不行，Node 不会递归。
+- `node --test 'test/*.test.mjs'`：单元测试（格式转换、缓冲层、入口服务（上次打开、按路径打开、能发批注的会话）、批注和投递文字、送达状态、视图启动的分步记录和等待上限、传输测试的服务和视图里的测量、自动留证据和诊断落盘、agent 工具、技能里的元素模板、版本、粘贴图片的服务、编辑器构建产物，以及视图的 db、comments、history 能力接真实的模块）。不要在仓库根目录直接跑不带参数的 `node --test`：它会把 `vendor/` 里的 `hit-test.ts` 当成测试文件；传目录（`node --test test/`）也不行，Node 不会递归。
 - 回归基线（改版本、批注、工具的内部实现时看它们红不红）：`test/baseline-*.test.mjs` 把 11 个 agent 工具的结果、视图用的各服务地址的回答、发给会话的批注和提问知会全文整体存成 `test/fixtures/baseline/*.json`，有意改了对外结果时 `UPDATE_BASELINE=1 node --test test/<文件>` 重写、看 `git diff` 再提交；`test/state-sample.test.mjs` 载入 `test/fixtures/state-0.1.2/`（0.1.2 真实生成的状态目录，生成方式见它的 README）；`test/text-format.test.mjs` 用假的文本适配器（`test/support/text-format.mjs`，经 `registerFormat` 登记）试内核对整份文本的支持，过不了的几条是 `todo`。
 - `node scripts/harness.mjs`：在无头 Chrome 里复刻 Coda 视图沙箱，加载真实的插件模块（mock 的 coda）和一个临时工作目录，跑平台检查和端到端检查（新建示例白板、编辑后写回文件、重新打开直接回到上次的白板且一秒内启动完、外部改文件和 agent 改动实时出现、冲突提示、断线重连（补发；纪元对不上时收 reset、经请求重取快照，不来回重取）、大白板照样在上限内打开、Mac 上大的实时改动的末尾被压住时（冲刷块放出，或冲刷块没起作用时由心跳放出）照样出现、事件流一直连不上时批注和版本面板照样有内容、加批注、发给 agent 和送达状态、用工具回复、标记已处理和改元素，版本的会话和身份、用工具恢复、编辑器的版本面板和面板里的「本会话 / 全部」，换一个白板、按路径打开、文件被删后不再重连，点开「发给」时重新取会话列表（模块列不出会话时留着已有的列表和选中的），模块请求过了上限才回答时先提示、给「重新载入」「关掉视图」、马上自动存一份诊断（白板相关项记为未到这一步），回答到了白板照常打开、提示收起，诊断报告带事件流的连接时序，诊断面板的「传输测试」只在点按钮时跑、五种情况都记全，以及编辑器改造：编辑器里没有重复的保存状态、拒收后撤销提示消失、恢复选中元素、粘贴图片路径和图片文件）。默认按 Mac 跑，照真机上传输测试的结果，事件流里一次写出超过 32 KB 时压住它的末尾，等这条流后面另有一次单独的写出才交给页面（同一个宏任务里紧跟着的写出不算），模块的心跳注入成 2 秒（[issue 草稿 7](docs/coda-issues/7-mac-stream-large-write-tail-held.md)）；加 `--ios` 按 iPhone 尺寸跑，不压；加 `--webkit-limits` 复刻真机上 Chrome 没有的限制（Worker 只放行 blob 地址、非安全上下文），并检查没有 `navigator.clipboard` 时复制能用。
 - `coda plugin check plugin`：插件检查。
 
-## 发布
+## 开发与发布
 
-npm 包 `@coda-console/coda-artifacts` 和公开仓库 https://github.com/sealiu1997/coda-artifacts 只放最终代码，由开发仓库用导出脚本生成，不是开发仓库本身。按这个顺序：
+开发就在本仓库（https://github.com/coda-console/coda-plugin-artifacts）进行，改动走 PR 合进 `main`。本仓库从 0.1.3 起接着开发，更早的历史在原来的私有开发仓里。
 
-1. **导出公开版**：`node scripts/export-public.mjs --out <目录> [--commit <提交，默认 HEAD>]`。
-   - 从 git 取那个提交的文件（不读工作区，没提交的改动不会混进去），去掉不公开的目录（清单写在脚本的 `EXCLUDED` 里），写进一个新目录。输出目录已存在且不空就拒绝。
-   - 导出后逐个文件检查：指向不公开目录的链接或路径、本机路径、邮箱地址、令牌和私钥样式的字符串。有问题就按「文件:行号: 原因」列出、以非零退出码结束；改好源头、提交，再导出到一个空目录。已知的误报按「文件、规则、理由」写死在脚本的 `ALLOWED` 里。
-   - 同一提交导出两次，内容逐字节相同。
-2. **推到公开仓库**：把导出目录的内容作为公开仓库的提交推上去。
-3. **发布 npm 包**：在导出目录的 `plugin/` 里 `npm publish`。包里放哪些文件由 `plugin/package.json` 的 `files` 决定，发布前可以先 `npm pack --dry-run` 看清单。
+这是公开仓库，提交前自己留意，别带进本机路径、邮箱、令牌这类内容。
+
+发布 npm 包 `@coda-console/coda-artifacts`：
+
+1. 改 `plugin/package.json` 的 `version`，合并到 `main`。
+2. 在 `main` 的干净检出上跑通单元测试和 `coda plugin check plugin`。
+3. 在 `plugin/` 里 `npm publish`。包里放哪些文件由 `plugin/package.json` 的 `files` 决定，发布前可以先 `npm pack --dry-run` 看清单。
 
 ## 许可
 

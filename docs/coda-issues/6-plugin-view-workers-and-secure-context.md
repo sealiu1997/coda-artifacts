@@ -1,6 +1,6 @@
 # 插件视图：允许用插件自己的文件起 Worker，把 `coda-view:` 视为安全来源，提供可用的本地存储
 
-来自 [Coda Artifacts](https://github.com/sealiu1997/coda-artifacts)。这个插件在会话旁的视图里跑一个完整的网页白板编辑器，之后还要加分层图片编辑器。
+来自 [Coda Artifacts](https://github.com/coda-console/coda-plugin-artifacts)。这个插件在会话旁的视图里跑一个完整的网页白板编辑器，之后还要加分层图片编辑器。
 
 ## 场景
 

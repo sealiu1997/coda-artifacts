@@ -1,6 +1,6 @@
 # 插件模块：给会话投递事项时能唤醒会话、按 key 合并、送达前可撤回
 
-来自 [Coda Artifacts](https://github.com/sealiu1997/coda-artifacts)。这个插件在会话旁的视图里编辑白板。人在白板上写批注，点「发给 agent」，由插件模块把批注投递给会话。
+来自 [Coda Artifacts](https://github.com/coda-console/coda-plugin-artifacts)。这个插件在会话旁的视图里编辑白板。人在白板上写批注，点「发给 agent」，由插件模块把批注投递给会话。
 
 ## 场景
 

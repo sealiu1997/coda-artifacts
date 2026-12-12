@@ -1,6 +1,6 @@
 # 插件视图静态文件：按插件版本在设备上持久缓存（并适度放宽上限）
 
-来自 [Coda Artifacts](https://github.com/sealiu1997/coda-artifacts)。这个插件在会话旁的视图里跑一个完整的网页白板编辑器，之后还要加文本预览（Markdown、HTML）和分层图片编辑器（分层 PSD）。
+来自 [Coda Artifacts](https://github.com/coda-console/coda-plugin-artifacts)。这个插件在会话旁的视图里跑一个完整的网页白板编辑器，之后还要加文本预览（Markdown、HTML）和分层图片编辑器（分层 PSD）。
 
 ## 场景
 

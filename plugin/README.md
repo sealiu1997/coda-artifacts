@@ -16,7 +16,7 @@ Coda 插件：把文件用 Artifacts 的方式打开，人和 agent 在同一个
 
 - **Coda 插件商店**：在「设置 › 插件」的商店里找 Coda Artifacts。
 - **npm**：添加插件时填包名 `@coda-console/coda-artifacts`。
-- **Git 仓库**：添加插件时填仓库地址 `https://github.com/sealiu1997/coda-artifacts.git` 和要装的提交。插件在仓库的 `plugin/` 目录里。
+- **Git 仓库**：添加插件时填仓库地址 `https://github.com/coda-console/coda-plugin-artifacts.git` 和要装的提交。插件在仓库的 `plugin/` 目录里。
 
 ## 怎么用
 

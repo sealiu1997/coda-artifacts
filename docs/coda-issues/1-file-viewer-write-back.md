@@ -2,7 +2,7 @@
 
 > **2026-12-12 改成瘦身版，还没提。** 旧版要平台提供「可写的文件句柄」（写入、同目录读写、变化通知、写权限）。砍掉了：写回和监听文件变化，插件模块自己已经做了，不需要平台再造一套文件系统；留下的三点平台改动小，别的插件也用得上。要不要提、何时提，等真机试验后定。
 
-来自 [Coda Artifacts](https://github.com/sealiu1997/coda-artifacts)。这个插件用 `contributes.fileViewers` 登记成文件的打开方式；之后还要给 `.md` 登记一种打开方式。
+来自 [Coda Artifacts](https://github.com/coda-console/coda-plugin-artifacts)。这个插件用 `contributes.fileViewers` 登记成文件的打开方式；之后还要给 `.md` 登记一种打开方式。
 
 ## 场景
 

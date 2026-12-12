@@ -51,9 +51,12 @@ OA 源码、构建依赖和脚本留在插件目录外，不随插件安装。
 
 发布 npm 包 `@coda-console/coda-artifacts`：
 
-1. 改 `plugin/package.json` 的 `version`，合并到 `main`。
-2. 在 `main` 的干净检出上跑通单元测试和 `coda plugin check plugin`。
-3. 在 `plugin/` 里 `npm publish`。包里放哪些文件由 `plugin/package.json` 的 `files` 决定，发布前可以先 `npm pack --dry-run` 看清单。
+1. 本机跑通 `coda plugin check plugin`，改 `plugin/package.json` 的 `version`，合并到 `main`。插件检查放在本机跑，是因为 npm 上的 `@coda-console/plugin-check` 跟不上这个插件用到的 Coda 清单类型。
+2. 运行 `gh workflow run publish.yml --ref main`。工作流先看这个版本是不是已在 npm 上，已有就跳过；没有就跑单元测试，再从 `plugin/` 发布。包里放哪些文件由 `plugin/package.json` 的 `files` 决定，发布前可以先在本机 `npm pack --dry-run` 看清单。
+
+工作流用 npm 可信发布，不需要令牌。在 npm 上 `@coda-console/coda-artifacts` 的可信发布要这样填：Organization or user 填 `coda-console`，Repository 填 `coda-plugin-artifacts`，Workflow filename 填 `publish.yml`，并勾选 Allow npm publish。只有手动运行才会发布，合并到 `main` 不会自动发布。
+
+发布后 npm 可能要约 10 分钟才公开，工作流最多等 15 分钟确认。超时会显示失败，但摘要里写着「发布已接受，公开确认超时，不要重发」：包已经发出，不要重跑工作流，先到 npm 上查这个版本。
 
 ## 许可
 

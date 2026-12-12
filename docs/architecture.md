@@ -73,14 +73,22 @@ flowchart TB
 | `validate(path, data)` | 这个文档能不能收，不能时回答原因 |
 | `merge(path, base, mine, theirs)` | 外部改动与内存两边都改时的三方合并，合不了为 null |
 | `mergeIncoming(path, current, incoming, exists)` | 人写进来的文档与模块现在的合并（白板用它合并 `order`） |
+| `summarize(changes)` | 版本列表上一条的摘要：`changes` 是这一条的 `[{ path, op }]`（只含进文件的文档），回答的对象并进列表条目（白板：`{ elements: { count, ids }, meta }`） |
 | `normalize(documents, touched)` | 让内存与「写出再读回的文件」一致要一并改的文档 |
+| `versionForAgent(documents, { full })` | `artifact@1` 的 `version` 给 agent 的内容（并进 `{ file, version, … }`）：`full` 为真给原文，否则给摘要（白板：`{ meta, elements }` 或 `{ title, elements }`） |
+| `compareForAgent(before, after)` | 两版比较的唯一入口（`artifact@1` 的 `compare` 用，并进 `{ file, from, to, … }`）：`before`、`after` 是两版（路径 → 文档，只含进文件的文档），形状由格式定（白板：`{ added, removed, changed, meta }`，在交给 agent 的样子上比，差异计算是适配器内部的函数） |
+| `describeAnchor(thread, documents)` | 批注知会里锚点指向哪里（「锚点：」后的第一段）；`documents` 是现在的全部文档 |
+| `editHint` | 知会（批注、提问）的最后一行，教 agent 用哪些工具改这类文件 |
 
-- **白板适配器** `formats/board.mjs`：文件与文档的互转用 `board-format.mjs`（背后是 OA 的 `board-core.mjs`）。实体是 `elements/<id>`，上限 800 个，一个文档最多 256 KiB。
+`labels.file` 还用在知会（「有人在<file>上…」）、版本恢复（「<file>已经和版本 N 一样」「<file>在版本 N 之后又变过」）和批注线程上限（「一块<file>最多…」）的文案里。
+
+- **白板适配器** `formats/board.mjs`：文件与文档的互转用 `board-format.mjs`（背后是 OA 的 `board-core.mjs`），元素摘要、绘制顺序、锚点描述、图片摘要等帮助函数在 `formats/board-elements.mjs`，只有白板适配器和 `board@1` 的工具直接用。实体是 `elements/<id>`，上限 800 个，一个文档最多 256 KiB。
   - **合并**：`board/meta` 两边都改时逐字段三方合并，`order` 单独算。
   - **规整**：
     - 写到的元素换成写出再读回的样子。
     - 端点不在、或不是盒子的箭头一起删。盒子只认 OA 的 `isBoxElement`。
     - `board/meta` 也走一遍文件往返，换成读回的样子。交给 OA 之前先规整 `order`：去掉不在的、去重，没列进去的按编号补在后面。这样不在的编号不会把后面的元素挤出顺序。
+- **版本**：`history.mjs` 不认识白板。`readHistory` 按文件登记的路径（`meta.json` 的 `path`）经 `formatOf` 找到适配器，放在 `history.format`；重放（`stateAt`、`compactStateAt`，缓冲层载入比对、崩溃恢复、恢复旧版本都用它们）和快照的校验问 `isPath`、`isPersisted`，列表条目的摘要问 `summarize`。`tools.mjs` 里 `artifact@1` 的 `version`、`compare` 经 `history.format` 的 `versionForAgent`、`compareForAgent`，`restore` 的文案取 `labels.file`；`board@1` 只收白板，别的格式的文件报 `not_board`（先按扩展名拒绝，不登记、不载入）。
 - **加第二种格式**（文档、表格）：写一个实现上表的适配器，加进 `FORMATS`。缓冲层、`ops.jsonl`、批注、版本的存储不用改。下面这些地方现在还只认白板，加第二种格式时要一起统一：
 
 | 地方 | 现在只认白板的部分 |
@@ -88,10 +96,7 @@ flowchart TB
 | `lib/files.mjs` | 导出 `BOARD_EXTENSION`，只给 `boards.mjs` 用 |
 | `lib/boards.mjs` | 入口列表只列 `.board.json`，示例文件是 `sample.board.json` |
 | `view/host/entry.mjs` | 按路径打开前先挡下不以 `.board.json` 结尾的输入，提示文字写死白板 |
-| `lib/history.mjs` 的列表和比较 | 版本列表和比较按白板的样子说：`elements`、`meta`；哪些文档进文件、元素编号直接问 `boardFormat` |
-| `lib/history.mjs` 的重放 | 缓冲层载入时和记录比对、恢复时取某一版，都用 `stateAt`、`compactStateAt` 重放；它们和快照的校验只认白板的路径（`boardFormat.isPath`、`isPersisted`） |
-| `lib/tools.mjs` | `version`、`compare` 的结果是白板的形状（元素摘要、`board/meta`）；`board-elements.mjs` 的摘要和锚点描述只懂白板元素 |
-| `lib/comments.mjs` | 投递文字的锚点按白板元素描述（类型和文字开头） |
+| `lib/tools.mjs` | 线程摘要（`threadSummary`）里的 `ids` 取 `location.ids`，是白板元素的形状；批注锚点不随文本改动定位 |
 | 视图 | 编辑器、能力都是 OA 白板的；别的格式要各自的编辑器 |
 
 ## 3. 协议与会话工具
@@ -105,8 +110,8 @@ agent 经协议的操作和流使用插件，会话里的工具名是 `<命名�
 
 - **记录**：每个开放给会话的协议都要有资源声明（`resource`）和恰好一条记录，模块激活时用 `coda.replace` 登记。会话不写 `target` 时，Coda 在这个协议里取本机这个插件持有的那一条，所以两个协议各用各的。
 - **会话的身份**：处理函数取 `ctx.caller.parent`（`coda/thread@1`）作调用的会话，按它的工作目录核对文件；没有就报 `no_session`。
-- **体积预算**：会话工具按整个插件合计，超过 8192 B 是提醒，超过 12288 B 这个插件的工具一个都不列；拆协议不多出余量。现在 11 个工具合计 8064 B。所以 description 只写一句，细节写进技能 `plugin/skills/board/SKILL.md`；`coda plugin check plugin --module` 列出每个工具的字节数。
-- **知会**：发给会话的批注和请求文字里写着用哪个工具回复（`comments.mjs` 的 `deliveryText`）。`test/skill.test.mjs` 从清单推出工具名，核对 SKILL 和知会里提到的都存在。
+- **体积预算**：会话工具按整个插件合计，超过 8192 B 是提醒，超过 12288 B 这个插件的工具一个都不列；拆协议不多出余量。现在 11 个工具合计 8064 B。所以 description 只写一句，细节写进技能 `plugin/skills/board/SKILL.md`；`coda plugin check plugin` 列出每个工具的字节数。
+- **知会**：发给会话的批注和请求文字里写着用哪个工具回复（`comments.mjs` 的 `deliveryText`、`askText`）；锚点、怎么改文件和文件的叫法来自文件的格式适配器（`describeAnchor`、`editHint`、`labels.file`）。`test/skill.test.mjs` 从清单推出工具名，核对 SKILL 和知会里提到的都存在。
 
 ## 4. 状态目录与持久化
 
@@ -120,7 +125,7 @@ agent 经协议的操作和流使用插件，会话里的工具名是 `<命名�
 | `files/<编号>/blobs/<sha256>` | 记录和快照里不小于 4 KiB 的字符串 | 原子写，先落盘再引用 |
 | `files/<编号>/comments.json` | 批注线程 `{ rev, threads }` | 原子写 |
 | `files/<编号>/deliveries.jsonl` | 投递记录，一次投递一行 | JSONL 追加 |
-| `last/<散列>.json` | 每个会话上次打开的白板 | 原子写 |
+| `last/<散列>.json` | 每个会话上次打开的白板：路径和检出目录取自视图打开成功的那个文件的登记；读时检出目录和会话现在的不一致、或记录里没有检出目录就当没有 | 原子写 |
 | `diagnostics/` | 视图诊断结果 | |
 
 - **`ops.jsonl` 的一行**：`{ at, file, actor, session, op, path, id, before, after, v, b, i, n }`。`actor` 是 `person`、`agent` 或 `external`。
@@ -139,13 +144,13 @@ agent 经协议的操作和流使用插件，会话里的工具名是 `<命名�
   - blob 只由插件自己原子写入，写完才追加引用它的行；写不了和追加失败一样处理：编辑的批以 `log_failed` 整批不写，外部合并的留在待记队列。
   - 同样的内容只存一份：去重只核对 blob 在不在、长度对不对，不读内容。不回收。
   - 列表、比较、载入时和记录比较只比哈希；读一版、恢复时才读 blob 并核对哈希，坏了只影响用到它的那一版。
-  - 进程里缓存最近解开的 blob，缓存的都是核对过哈希的内容。
+  - 进程里缓存最近解开的 blob（条数和总字节都有上限），缓存的都是核对过哈希的内容。
 - **JSONL 工具的崩溃安全规则**（`lib/jsonl.mjs`，`ops.jsonl` 和 `deliveries.jsonl` 都用它）：
   - 同一文件的追加排成一队，一次追加的几行连在一起写。
   - 追加前取原长度；`stat` 报的不是「文件不在」就不追加。追加失败截回原长度。
   - 文件停在半行时，下一次追加先写 `#` 和换行，残行读不成 JSON，新记录也不会接在它后面。
   - 读只认以换行结尾的行，读不成 JSON 的跳过并计数。
-- **投递记录**：每次发给会话（送到或没送到）记一行；记下后推 `{ type: 'deliveries', rev }`，所有页面据此刷新送达状态。只读最近 200 行；Ask 的请求超过 64 KiB 以 `too_large` 拒绝，记一行没送到。
+- **投递记录**：每次发给会话（送到或没送到）记一行；记下后推 `{ type: 'deliveries', rev }`，所有页面据此刷新送达状态。只读最近 200 行；记录写不进只留警告，不影响投递的结果；Ask 的请求超过 64 KiB 以 `too_large` 拒绝，记一行没送到。
 
 ### 恢复：`ops.jsonl` 是预写日志
 
@@ -214,7 +219,7 @@ agent 经协议的操作和流使用插件，会话里的工具名是 `<命名�
 | Worker 只能用 blob 地址的经典 Worker 起 | 构建时列出 Worker 脚本（`workers.json`），启动前做成 blob 地址，包装 `window.Worker` | 同上 3.2 |
 | IndexedDB 不可用 | 编辑器用不到，不垫 | 同上 3.3 |
 | 不是安全上下文：没有 `crypto.subtle`、`navigator.clipboard` | 编辑、批注路径用不到；复制先走桥的 `window.coda.copy`，没有再用 `execCommand('copy')` | 同上 3.5 |
-| 视图不能整页重载，框架只能导航回入口地址 | 「换一个白板」「重新打开」用 `location.replace(入口地址)`，被挡时提示关掉视图（`view/host/reload.mjs`） | 同上 3.7 |
+| 视图不能整页重载，框架只能导航回入口地址 | 「换一个白板」「重新打开」用 `location.replace(入口地址)`，被挡时提示关掉视图（`view/host/reload.mjs`）；跳之前编辑器里还有没保存的改动，先在栏下页内确认（不用 `confirm()`：视图的框没有 `allow-modals`），保存状态算「有没有没保存的」见 `save-state.mjs` 的 `unsaved()` | 同上 3.7 |
 | 桥能 `copy`（写文字）、`close`（关视图）；`paste` 只读文字，只在用户手势里可用 | 复制走桥；Finder 复制的图片只有路径，经模块的 paste 服务按路径读 | Coda `docs/plugins.md`「视图」的桥表；[issue 草稿 6](coda-issues/6-plugin-view-workers-and-secure-context.md) 的补充 |
 | 模块不能指望关停时写回：宿主在装、更新、停用插件时重启，`deactivate` 两秒后就被杀，进程崩溃更没有机会 | 预写日志恢复（第 4 节） | Coda `docs/plugins.md`「插件宿主」；[module-api.md](module-api.md) 第 6 节 |
 | Mac 上服务流式回答里一次大的写出（约 96 KB），末尾要等这条流后面另有一次写出才交给页面（iPhone 没有；卡在哪一层、冲刷块为什么时灵时不灵还不知道） | 快照只经 `GET /snapshot` 取，事件流不带快照、连上先发一个小 `ping`，续不上发 `reset`；启动只等请求来的快照（`view/host/capabilities/db.mjs`）。每批事件后补一个冲刷块（`lib/service.mjs`），心跳 10 秒（`lib/buffer.mjs`），冲刷块没起作用时末尾最多晚到约 10 秒；测试台的 Mac 跑法照这个模拟（一次写出超过 32 KB 时压住末尾，等下一次单独的写出） | [issue 草稿 7](coda-issues/7-mac-stream-large-write-tail-held.md) |

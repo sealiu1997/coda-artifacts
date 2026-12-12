@@ -1,0 +1,49 @@
+// 基线测试和状态目录样本的共用环境：把缓冲层、批注、agent 工具、两个服务接到假 coda 上，给出按会话调工具、按路径问服务的小函数。
+// 模块经 loadLib 动态载入：测试载入本仓库的 plugin/，样本生成脚本可以指向别的检出（比如生成样本时的那个提交）。
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { PLUGIN, SAMPLE, kindOf, mockCoda, request, workspaceOf } from './mock-coda.mjs';
+
+export const FILE = 'board.board.json';
+/** 写回和空闲释放都推到一分钟以后：测试里写回只在显式 flush 或关闭时发生，没有靠时间的步骤。 */
+export const OPTIONS = { writeDelayMs: 60_000, idleMs: 60_000, heartbeatMs: 60_000, watchDelayMs: 20 };
+
+export async function loadLib(plugin = PLUGIN) {
+  const load = (name) => import(pathToFileURL(join(plugin, 'lib', name)).href);
+  const [buffer, comments, tools, service, boards] = await Promise.all(['buffer', 'comments', 'tools', 'service', 'boards'].map((name) => load(`${name}.mjs`)));
+  return {
+    createBuffer: buffer.createBuffer,
+    createComments: comments.createComments,
+    registerTools: tools.registerTools,
+    filesHandler: service.filesHandler,
+    boardsHandler: boards.boardsHandler,
+  };
+}
+
+/** 一次服务回答：状态码、全部响应头（按名字排序，多一个少一个都算变了）和 JSON 体。 */
+export const answer = async (response) => ({
+  status: response.status,
+  headers: Object.fromEntries(response.headers),
+  body: await response.json(),
+});
+
+/**
+ * 起一套环境。`threads`：会话 → workspace 的回答（默认 s1 一个）；`tell`：假 coda 的 tell。
+ * 回答 { mock, buffer, comments, handler, boards, id, call(操作, 入参, 会话), svc(方法, 路径, 体) → 回答, boardsSvc(路径, 体) → 回答 }。
+ * `lib`：loadLib 的结果；`open` 为假时不打开文件（id 为 null）。
+ */
+export async function startEnv({ lib, workspace, state, threads, tell, open = true }) {
+  const mock = mockCoda({ state, threads: threads ?? { s1: workspaceOf(workspace) }, ...(tell ? { tell } : {}) });
+  const buffer = lib.createBuffer({ coda: mock.coda, state, ...OPTIONS });
+  const comments = lib.createComments({ coda: mock.coda, state, buffer });
+  await lib.registerTools(mock.coda, { buffer, comments });
+  const handler = lib.filesHandler(buffer, comments, state);
+  const boards = lib.boardsHandler(mock.coda, SAMPLE, state);
+  const id = open ? (await buffer.open({ session: 's1', path: FILE })).id : null;
+  return {
+    mock, buffer, comments, handler, boards, id, state, workspace,
+    call: (operation, input, session = 's1') => mock.invoke(kindOf(operation), operation, input, session),
+    svc: async (method, path, body) => answer(await request(handler, method, path, body)),
+    boardsSvc: async (path, body) => answer(await request(boards, 'POST', path, body)),
+  };
+}

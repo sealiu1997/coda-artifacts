@@ -17,7 +17,8 @@ const RETRY_MS = [250, 500, 1000, 2000, 5000];
 /**
  * `id`：/open 回答的文件编号；`session`：这一页的会话（记作发的一方）；`target()`：发给 agent 时发到的会话（外壳里选的，默认就是 session）；
  * 发完的送达结果由模块的 deliveries 事件推给所有页面（外壳据此刷新），这里不另外通知。
- * 回答 { capability, take(event), label(thread), close() }：label 是最近一次列出的线程的标签（外壳的送达状态用），不知道为 null；
+ * 回答 { capability, take(event), label(thread), agents(), close() }：label 是最近一次列出的线程的标签（外壳的送达状态用），不知道为 null；
+ * agents 是最近一次列出的线程里有 agent 状态的 [{ thread, status }]（送达状态在投递记录里找不到线程时的提示用）；
  * close 停掉排着的重试、之后不再重试（单元测试用；视图里页面关了它就停了）。
  */
 export function connectComments({ id, session, target = () => session }) {
@@ -101,5 +102,6 @@ export function connectComments({ id, session, target = () => session }) {
     clearTimeout(retry);
   };
   const label = (thread) => threads.find((one) => one.id === thread)?.label || null;
-  return { capability, take, label, close };
+  const agents = () => threads.filter((one) => one.agent?.status).map((one) => ({ thread: one.id, status: one.agent.status }));
+  return { capability, take, label, agents, close };
 }

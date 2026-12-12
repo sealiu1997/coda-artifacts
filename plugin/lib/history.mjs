@@ -1,6 +1,7 @@
-// 版本：按文件从 ops.jsonl 读出版本，重放出任何一版的白板，把连续的版本合成列表上的一条，比较两版。见 docs/module-api.md 第 5、12 节。
-// - 一个版本是缓冲层的一批改动（人、agent 的一次写，一次外部改动的合并，或载入时文件和记录不一样）之后白板的样子。
-//   只看进文件的文档（board/meta、elements/<id>）；只动 board/inks、计时器等的批不是版本。
+// 版本：按文件从 ops.jsonl 读出版本，重放出任何一版的内容，把连续的版本合成列表上的一条。见 docs/module-api.md 第 5、12 节。
+// - 一个版本是缓冲层的一批改动（人、agent 的一次写，一次外部改动的合并，或载入时文件和记录不一样）之后文件的样子。
+//   只看进文件的文档（格式适配器的 isPersisted，白板是 board/meta、elements/<id>）；只动只在内存里的文档（白板的 board/inks、计时器等）的批不是版本。
+// - 格式相关的事都问这个文件的格式适配器（放在 history.format：调用方手里有就传给 readHistory，没有的按文件登记的路径找）：哪些路径合法、进文件，列表上一条的摘要，两版的比较。
 // - 版本只以 ops.jsonl 为准：一批的每一行都带 v（版本号）、b（批编号）、i（行序号）、n（行数），n 行都在才算这一版（提交边界）。
 //   写了一半的批（磁盘满、进程中断）看不到；它的版本号会被之后的批重用，靠批编号分开。
 // - snapshots/<v>.json 只是缓存：只为写完整的版本存，读不了、坏了（结构不对、内容哈希对不上）、跑在日志前面的都跳过，
@@ -11,28 +12,18 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { BufferError } from './errors.mjs';
-import { fileDir, sha256, writeAtomic } from './files.mjs';
+import { fileDir, readMeta, sha256, writeAtomic } from './files.mjs';
+import { formatOf } from './formats/index.mjs';
 import { readLines } from './jsonl.mjs';
 import { blobStore, compact, decode } from './blobs.mjs';
-import { boardFormat } from './formats/board.mjs';
 
 export const MERGE_MS = 120_000;
 export const CHECKPOINT_EVERY = 50;
 const SNAPSHOT = /^(\d+)\.json$/;
 const KEEP_LOGS = 8; // 缓存最近几个文件解析过的 ops.jsonl
-const BIG = 300; // 比较时字段值的 JSON 超过这么长就只给长度
-
-// 版本的列表、比较按白板的样子说（元素、board/meta）：哪些文档进文件、元素编号都问白板的格式适配器。
-const isBoardPath = boardFormat.isPersisted;
-const elementOf = boardFormat.entityId;
 const snapshotsDir = (state, id) => join(fileDir(state, id), 'snapshots');
 
-/** 两份白板（路径 → 文档）里不一样的路径，排序。 */
-export function changedPaths(before, after) {
-  return [...new Set([...before.keys(), ...after.keys()])].filter((path) => !isDeepStrictEqual(before.get(path) ?? null, after.get(path) ?? null)).sort();
-}
-
-/** 存一份快照（缓存）：版本 v 之后的白板。大字段先存进 blob（blobs.mjs），sha256 是落盘的 documents 的 JSON 的哈希。 */
+/** 存一份快照（缓存）：版本 v 之后的文件内容。大字段先存进 blob（blobs.mjs），sha256 是落盘的 documents 的 JSON 的哈希。 */
 export async function writeSnapshot(state, id, { v, documents }) {
   const data = await blobStore(state, id).encode(Object.fromEntries(documents));
   await writeAtomic(join(snapshotsDir(state, id), `${v}.json`), JSON.stringify({ v, blobs: 1, sha256: sha256(JSON.stringify(data)), documents: data }) + '\n');
@@ -87,18 +78,21 @@ const listSnapshots = async (state, id) => (await readdir(snapshotsDir(state, id
 
 /**
  * 一个文件的全部版本：{ versions（写完整的批，按 v 排序：{ v, at, actor, session, restoredFrom?, entries }）, snapshots（可用的快照版本号）,
- * head（最新的 v，没有为 0）, written（最后一个写回标记 { hash, v }，没有为 null） }。ops.jsonl 读不了时抛出。
+ * head（最新的 v，没有为 0）, written（最后一个写回标记 { hash, v }，没有为 null）, format（这个文件的格式适配器） }。
+ * `format` 是调用方已经持有的格式适配器（缓冲层）；不给时按文件登记的路径找，读不到 meta.json 抛 not_found。ops.jsonl 读不了抛出。
  */
-export async function readHistory(state, id) {
-  const [{ versions, written }, snapshots] = await Promise.all([readBatches(state, id), listSnapshots(state, id)]);
+export async function readHistory(state, id, format) {
+  const [{ versions, written }, snapshots, adapter] = await Promise.all([
+    readBatches(state, id), listSnapshots(state, id), format ?? readMeta(state, id).then(({ path }) => formatOf(path)),
+  ]);
   const known = new Set(versions.map((version) => version.v));
-  return { versions, snapshots: snapshots.filter((v) => known.has(v)), head: versions.at(-1)?.v ?? 0, written };
+  return { versions, snapshots: snapshots.filter((v) => known.has(v)), head: versions.at(-1)?.v ?? 0, written, format: adapter };
 }
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// 快照的内容；读不了、对不上版本号、内容哈希对不上，或 documents 不是「board/meta、elements/<id> → 对象」的映射，回答 null。
-async function readSnapshot(state, id, v) {
+// 快照的内容；读不了、对不上版本号、内容哈希对不上，或 documents 不是「进文件的文档路径 → 对象」的映射，回答 null。
+async function readSnapshot(state, id, v, format) {
   let snapshot;
   try {
     snapshot = JSON.parse(await readFile(join(snapshotsDir(state, id), `${v}.json`), 'utf8'));
@@ -107,7 +101,7 @@ async function readSnapshot(state, id, v) {
   }
   const { documents } = snapshot ?? {};
   if (snapshot?.v !== v || !isObject(documents) || snapshot.sha256 !== sha256(JSON.stringify(documents))) return null;
-  if (!Object.entries(documents).every(([path, data]) => boardFormat.isPath(path) && isBoardPath(path) && isObject(data))) return null;
+  if (!Object.entries(documents).every(([path, data]) => format.isPath(path) && format.isPersisted(path) && isObject(data))) return null;
   return snapshot.blobs === 1 ? decode(documents) : compact(documents);
 }
 
@@ -120,7 +114,7 @@ export async function compactStateAt(state, id, v, history) {
   let base = 0;
   let documents = new Map();
   for (const candidate of history.snapshots.filter((snapshot) => snapshot <= v).reverse()) {
-    const saved = await readSnapshot(state, id, candidate);
+    const saved = await readSnapshot(state, id, candidate, history.format);
     if (saved === null) continue; // 用更早的
     base = candidate;
     documents = new Map(Object.entries(saved));
@@ -129,7 +123,7 @@ export async function compactStateAt(state, id, v, history) {
   for (const version of history.versions) {
     if (version.v <= base || version.v > v) continue;
     for (const entry of version.entries) {
-      if (!isBoardPath(entry.path)) continue;
+      if (!history.format.isPersisted(entry.path)) continue;
       if (entry.after === null) documents.delete(entry.path);
       else documents.set(entry.path, entry.after);
     }
@@ -137,17 +131,14 @@ export async function compactStateAt(state, id, v, history) {
   return Object.defineProperty(documents, 'base', { value: base }); // 从哪一份快照起（0：从头）
 }
 
-/**
- * 版本 v 之后的白板，原样的内容（路径 → 文档，只有进文件的文档）。用到的 blob 不在或内容对不上时抛 bad_file（写明是哪个 blob）：
- * 只有这一版读不了，列表和别的版本照常。
- */
-export async function stateAt(state, id, v, history) {
+// 重放到版本 v，再用 pick(内存里的样子, blob 仓库) 解开要用的部分；用到的 blob 不在或内容对不上时抛 bad_file（写明是哪个 blob）。
+async function resolvedAt(state, id, v, history, pick) {
   history ??= await readHistory(state, id);
   const store = blobStore(state, id);
   for (;;) {
     const documents = await compactStateAt(state, id, v, history);
     try {
-      return new Map(await Promise.all([...documents].map(async ([path, data]) => [path, await store.resolve(data)])));
+      return await pick(documents, store);
     } catch (error) {
       // 用了快照而它引用的 blob 坏了：和坏快照一样跳过它，从更早的快照或从头重放；没用快照就是这一版读不了。
       const used = documents.base;
@@ -157,6 +148,17 @@ export async function stateAt(state, id, v, history) {
   }
 }
 
+/**
+ * 版本 v 之后的白板，原样的内容（路径 → 文档，只有进文件的文档）。用到的 blob 不在或内容对不上时抛 bad_file（写明是哪个 blob）：
+ * 只有这一版读不了，列表和别的版本照常。
+ */
+export const stateAt = (state, id, v, history) => resolvedAt(state, id, v, history,
+  async (documents, store) => new Map(await Promise.all([...documents].map(async ([path, data]) => [path, await store.resolve(data)]))));
+
+/** 版本 v 之后 `path` 这一个文档（没有为 null），原样的内容：只解它自己用到的 blob，别的文档的 blob 不读（比较一个元素不必读整版的图）。 */
+export const documentAt = (state, id, v, path, history) => resolvedAt(state, id, v, history,
+  (documents, store) => store.resolve(documents.get(path) ?? null));
+
 /** 列出的版本 v 在不在；不在抛 not_found。 */
 export function checkVersion(history, v) {
   if (!Number.isInteger(v) || !history.versions.some((version) => version.v === v)) throw new BufferError('not_found', `没有版本 ${v}`);
@@ -164,8 +166,8 @@ export function checkVersion(history, v) {
 
 /**
  * 合成列表上的条目（新的在前）：同一会话、同一身份、前后相隔不超过 MERGE_MS 的连续版本合成一条，agent 的每批、恢复各自一条。
- * 每条：{ version（最后一批的 v，读它就是这条之后的白板）, from（第一批的 v）, first, at, actor, session, restoredFrom?,
- * changes: [{ path, op: added | edited | deleted }], elements: { count, ids }, meta（改没改 board/meta） }。
+ * 每条：{ version（最后一批的 v，读它就是这条之后的内容）, from（第一批的 v）, first, at, actor, session, restoredFrom?,
+ * changes: [{ path, op: added | edited | deleted }], ...格式适配器的 summarize(changes)（白板：elements: { count, ids }, meta） }。
  */
 export function groupVersions(history) {
   const groups = [];
@@ -176,14 +178,14 @@ export function groupVersions(history) {
     if (joins) last.members.push(version);
     else groups.push({ actor: version.actor, session: version.session, restoredFrom: version.restoredFrom, members: [version] });
   }
-  return groups.map(describe).reverse();
+  return groups.map((group) => describe(group, history.format)).reverse();
 }
 
-function describe({ actor, session, restoredFrom, members }) {
+function describe({ actor, session, restoredFrom, members }, format) {
   // 每个路径：这一条之前的和之后的文档；改了又改回的不算。
   const paths = new Map();
   for (const entry of members.flatMap((version) => version.entries)) {
-    if (!isBoardPath(entry.path)) continue;
+    if (!format.isPersisted(entry.path)) continue;
     const seen = paths.get(entry.path);
     paths.set(entry.path, { before: seen ? seen.before : entry.before, after: entry.after });
   }
@@ -191,7 +193,6 @@ function describe({ actor, session, restoredFrom, members }) {
     .filter(([, { before, after }]) => !isDeepStrictEqual(before, after))
     .map(([path, { before, after }]) => ({ path, op: before === null ? 'added' : after === null ? 'deleted' : 'edited' }))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
-  const ids = changes.map(({ path }) => elementOf(path)).filter((id) => id !== null);
   return {
     version: members.at(-1).v,
     from: members[0].v,
@@ -201,33 +202,9 @@ function describe({ actor, session, restoredFrom, members }) {
     session,
     ...(restoredFrom ? { restoredFrom } : {}),
     changes,
-    elements: { count: ids.length, ids },
-    meta: changes.some(({ path }) => path === 'board/meta'),
+    ...format.summarize(changes),
   };
 }
 
 /** 列表上包含版本 v 的那一条（按当前的合并）。 */
 export const groupOf = (history, v) => groupVersions(history).find((group) => group.from <= v && v <= group.version);
-
-const brief = (value) => {
-  const text = JSON.stringify(value ?? null);
-  return text.length > BIG ? `（${text.length} 字节，太长不列出）` : (value ?? null);
-};
-const fieldChanges = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])]
-  .filter((field) => !isDeepStrictEqual(before[field], after[field]))
-  .sort()
-  .map((field) => ({ field, before: brief(before[field]), after: brief(after[field]) }));
-
-/** 两版白板的差别：{ added: [id], removed: [id], changed: [{ id, fields: [{ field, before, after }] }], meta: { fields } | null }。 */
-export function compareStates(before, after) {
-  const result = { added: [], removed: [], changed: [], meta: null };
-  for (const path of changedPaths(before, after)) {
-    const old = before.get(path) ?? null;
-    const now = after.get(path) ?? null;
-    if (path === 'board/meta') result.meta = { fields: fieldChanges(old ?? {}, now ?? {}) };
-    else if (old === null) result.added.push(elementOf(path));
-    else if (now === null) result.removed.push(elementOf(path));
-    else result.changed.push({ id: elementOf(path), fields: fieldChanges(old, now) });
-  }
-  return result;
-}

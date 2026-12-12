@@ -2,10 +2,15 @@
 // 文件与 db 文档的互转在 board-format.mjs（用 OA 的 board-core）；这里另管路径、校验、限额、合并和规整。
 import { isDeepStrictEqual } from 'node:util';
 import { boardText, parseBoardText } from '../board-format.mjs';
+import { changedPaths } from '../changed-paths.mjs';
 import { ELEMENT_ID_PATTERN, MAX_BOARD_ELEMENTS, isBoxElement, normalizeElement } from '../oa/board-core.mjs';
+import { anchorWhere, elementForAgent, elementSummary, normalizedElement, orderedIds } from './board-elements.mjs';
 
 const META = 'board/meta';
 const ELEMENTS = 'elements/';
+const BIG = 300; // 比较时字段值的 JSON 超过这么长就只给长度
+// 会话里白板的读写工具名的前缀（协议 coda-artifacts/board@1，tools.mjs）；知会里的 editHint 按这些名字教 agent 改白板。
+const BOARD_TOOL = 'coda-artifacts_board';
 const MEMORY_PATH = /^board\/(?:meta|inks|timer|claim-[A-Za-z0-9_.~:@+-]+)$/;
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -26,6 +31,15 @@ function storedForm(documents, path) {
     return undefined;
   }
 }
+
+const brief = (value) => {
+  const text = JSON.stringify(value ?? null);
+  return text.length > BIG ? `（${text.length} 字节，太长不列出）` : (value ?? null);
+};
+const fieldChanges = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])]
+  .filter((field) => !isDeepStrictEqual(before[field], after[field]))
+  .sort()
+  .map((field) => ({ field, before: brief(before[field]), after: brief(after[field]) }));
 
 /**
  * board/meta 两边都改了时逐字段三方合并，order 单独算：
@@ -84,6 +98,23 @@ export function mergeOrder(current, incoming, exists) {
   return order;
 }
 
+// 一版白板交给 agent 看的样子（元素经 elementForAgent，图片的 data URL 换成摘要）。
+const forAgent = (documents) => new Map([...documents].map(([path, data]) => [path, path.startsWith(ELEMENTS) ? elementForAgent(data) : data]));
+
+/** 两版（路径 → 文档，只含进文件的文档）的差别：{ added: [id], removed: [id], changed: [{ id, fields: [{ field, before, after }] }], meta: { fields } | null }。 */
+function diffBoards(before, after) {
+  const result = { added: [], removed: [], changed: [], meta: null };
+  for (const path of changedPaths(before, after)) {
+    const old = before.get(path) ?? null;
+    const now = after.get(path) ?? null;
+    if (path === META) result.meta = { fields: fieldChanges(old ?? {}, now ?? {}) };
+    else if (old === null) result.added.push(elementId(path));
+    else if (now === null) result.removed.push(elementId(path));
+    else result.changed.push({ id: elementId(path), fields: fieldChanges(old, now) });
+  }
+  return result;
+}
+
 export const boardFormat = Object.freeze({
   name: 'board',
   extensions: ['.board.json'],
@@ -118,6 +149,44 @@ export const boardFormat = Object.freeze({
     const merged = mergeMeta(base, mine, theirs);
     return merged && { value: merged.meta, conflict: merged.conflict };
   },
+
+  /** 版本列表上一条的摘要，并进那一条：changes（[{ path, op }]，只含进文件的文档）→ { elements: { count, ids }, meta（改没改 board/meta） }。 */
+  summarize(changes) {
+    const ids = changes.map(({ path }) => elementId(path)).filter((id) => id !== null);
+    return { elements: { count: ids.length, ids }, meta: changes.some(({ path }) => path === META) };
+  },
+
+  /** 读某一版给 agent 的内容（artifact@1 的 version）：documents 是那一版的（路径 → 文档）。full：整块（board/meta 和元素原文）；否则标题和元素摘要。 */
+  versionForAgent(documents, { full }) {
+    const data = (path) => documents.get(path);
+    const ids = orderedIds([...documents.keys()], data);
+    if (full) return { meta: data(META) ?? null, elements: ids.map((id) => ({ id, data: elementForAgent(data(`${ELEMENTS}${id}`)) })) };
+    return { title: data(META)?.title ?? '', elements: ids.map((id) => elementSummary(id, data(`${ELEMENTS}${id}`))) };
+  },
+
+  /**
+   * 两版给 agent 的比较（artifact@1 的 compare）：{ added: [元素摘要], removed: [元素摘要], changed: [{ id, type, fields }], meta }。
+   * 字段的前后值在两版交给 agent 的样子上比（图片的 src 是摘要）。
+   */
+  compareForAgent(before, after) {
+    const { added, removed, changed, meta } = diffBoards(forAgent(before), forAgent(after));
+    const brief = (documents) => (id) => elementSummary(id, documents.get(`${ELEMENTS}${id}`));
+    return {
+      added: added.map(brief(after)),
+      removed: removed.map(brief(before)),
+      changed: changed.map(({ id, fields }) => ({ id, type: normalizedElement(id, after.get(`${ELEMENTS}${id}`)).type, fields })),
+      meta,
+    };
+  },
+
+  /** 批注锚点指向哪里（知会里「锚点：」后面的第一段）：documents 是现在的全部文档（路径 → 文档）。 */
+  describeAnchor(thread, documents) {
+    const elements = new Map([...documents].filter(([path]) => elementId(path) !== null).map(([path, data]) => [elementId(path), normalizedElement(elementId(path), data)]));
+    return anchorWhere(thread, elements);
+  },
+
+  /** 知会（批注、提问）的最后一行：建议 agent 用哪些工具改这类文件。改元素前先带上 ids 取完整内容（read 的摘要会截断文字），再带 ifMatch 写。 */
+  editHint: `要改白板：改元素前先用 ${BOARD_TOOL}_read 带上 ids 取完整内容和 hash（摘要里的文字是截断的），再 ${BOARD_TOOL}_write，改、删已有元素时带 ifMatch。`,
 
   /**
    * 视图（人）的写不带 ifMatch，按字段合并、后写的赢；写 board/meta 时 order 和模块现在的合并（mergeOrder），

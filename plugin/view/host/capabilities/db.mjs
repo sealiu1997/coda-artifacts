@@ -1,9 +1,12 @@
 // db 能力：接插件模块的缓冲层（docs/module-api.md），语义照 OA 契约（runtime/src/capabilities.ts 的 DbCapability）。
 // - 读（get、list、listing）：每次取模块的快照（files 服务的 /files/<编号>/snapshot），带它的 epoch、seq；同时进行的读共用一次请求。
+//   这次请求有时限（READ_MS）：模块不回答就中止、不再让之后的读共用它，以 unavailable 结束，编辑器照它的办法退避重试，下一次读另发请求。
+//   读搭在别人发的在途请求（事件流续不上后的后台重取）上时，读自己的 READ_MS 照样算：到了这次读以 unavailable 结束，之后的读另发请求，
+//   在途的那个请求不中止，仍按它自己的截止（STALL_MS）和退避走。
 // - 写：整批交给模块（/files/<编号>/write），回执带 epoch、seq 和写后的文档（模块合并、规整后的样子）。
 //   update 不带 ifMatch：人的改动按字段合并，后写的赢（agent 刚改过同一个文档也不拒绝人的改动）；
 //   board/meta 的 order 由模块和它现在的合并（别人刚加的元素留在原来的位置）。改的文档已经不在时模块以 missing_document 拒绝，
-//   这里转成契约的 not_found，编辑器据此认作被删了。
+//   这里转成契约的 not_found，编辑器据此认作被删了、丢掉这处改动（只有一条写的批；多条的批它拆开各自重发）。
 //   set、delete 照旧：每个路径第一条带 ifMatch（这一页知道的模块里这个文档的哈希，来自快照、事件、回执，按 seq 只往前走；没见过的路径不带）。
 //   模块按 ifMatch 拒绝时按契约以 conflict 失败（带 paths），同时记下模块现在的哈希，编辑器重试时就对得上。
 // - 写入编号：每批带一个 writeId。结果不明（没收到回答、回执正文读不出，或模块回答 unavailable：可能已经写进去了，只是回执丢了）时，原样重发同一批（同一编号、同样的 ifMatch）；
@@ -13,10 +16,19 @@
 //   一批从交到这里（排队的时间也算）起 WRITE_LIMIT_MS 还没送到，就中止在途的请求、不再重发，以 unavailable 失败，交给编辑器稍后重试（新的一批、新的编号）。
 //   这个总时限短于编辑器自己等一批的 60 秒（OA 的 STUCK_WRITE_TIMEOUT_MS）：编辑器放弃之前这里已经停手，不会有两套重发叠在一起。
 //   模块在中止之前已经收到的请求照常执行（中止只是不再等它的回答）。
-// - 快照只走请求，事件流不带快照。启动和「事件流续不上」共用一个例程（resync）：取 /snapshot，记下位置和哈希，
-//   照原来事件流里的快照那样交给外壳（report 一条 snapshot：批注、版本、保存状态都从它起），不是启动那一份时告诉编辑器重读（契约的 resync，changes 为空）；
+// - 对账：一批写有一次请求发出了而没得到模块对这个编号的答复，最后也没有（总时限到了、连接断了、之后重发只收到不是模块给的失败；
+//   模块明确确认或拒绝的不算），它可能已经进了模块，而编辑器以为没有（之后人撤销了，它就没有要送的了）。
+//   这时马上在后台跑下面「重取快照」的例程（和事件流续不上时同一套：哈希、交给外壳的 snapshot、告诉编辑器 resync；
+//   事件流已有位置时不推进它，之后才到的事件照常交给外壳，序号不大于这份快照的 change 不再交给编辑器），
+//   resync 的 changes 带上这些批写到的路径在快照里的值（不在的为 null）：编辑器听到的事件已经到了这个 seq 时它不整表重读，带上值才保证这些路径对上。
+//   在途的重取不打断，等它完；被事件流的重取换掉的作废。取不到（READ_MS 没回答、出错）就按 RETRY_MS 退避再取，直到取到、关了或 gone；
+//   模块回答 not_found 时和事件流收到它一样收尾（gone）；
+//   取的时候又有一批结果不明，取完再取一轮。外壳收 write-failed（unknown 为真）开始核对，checked 结束（跟在那份快照后面，保存状态按快照算）。
+//   模块收下请求后排在队里、晚于对账的快照才执行的，靠事件流：这些路径的 change 即使带着这一页的 origin，也交给 onChange（编辑器按 seq 处理，重复的是空操作）。
+// - 快照只走请求，事件流不带快照。启动、「事件流续不上」和对账共用一个例程（resync）：取 /snapshot，记下位置和哈希，
+//   照原来事件流里的快照那样交给外壳（report 一条 snapshot：批注、版本、保存状态都从它起），不是启动那一份时告诉编辑器重读（契约的 resync，changes 见上）；
 //   再按 since=<seq>&epoch=<epoch> 连事件流。启动只等这份快照，不等事件流；事件流连不上照常退避重连。
-// - 订阅：模块的事件流（/files/<编号>/events），按行 JSON，先来一个 ping。别人的 change 交给 onChange（自己的按 origin 认出，不回声），
+// - 订阅：模块的事件流（/files/<编号>/events），按行 JSON，先来一个 ping。别人的 change 交给 onChange（自己的按 origin 认出，不回声；碰到结果不明的路径的除外，见上），
 //   status、conflict、saved 等交给外壳（report）。
 // - 断线自动重连：带上最后的位置（seq、epoch），模块补发缺的事件；续不上时模块发一条 reset，这里断开这条流、跑上面的例程。
 //   这时的重取有截止（STALL_MS），超时、关了就中止请求，当断线退避重试。断开（含第一次连就失败）都告诉外壳（connection: false）。
@@ -31,6 +43,10 @@ import { SERVICE, ServiceError, call, failureOf } from '../service.mjs';
 const RETRY_MS = [250, 500, 1000, 2000, 5000];
 // 模块每 10 秒发一次心跳；这么久一个字节都没收到，就当连接断了，主动重连。后台重取快照这么久没回答也当断了。
 const STALL_MS = 75_000;
+// 编辑器的读和对账取快照：这么久没回答就中止，以 unavailable 结束（编辑器照它的办法退避重试，下一次读另发请求）。
+// 要长于大白板在 iPhone 上正常取完的时间（写入每次请求的 10 秒已知对慢网偏短）；短于编辑器载入时自己放弃重来的 35 秒
+// （OA 的 LIVE_EXTENDED_LOAD_TIMEOUT_MS），它重来时就另发请求，不搭在卡住的那次上。
+const READ_MS = 30_000;
 // 写入：每次请求最多等这么久；一批从交来起这么久还没送到就放弃，交给编辑器重试（要短于编辑器的 60 秒，见文件头）。
 const WRITE_ATTEMPT_MS = 10_000;
 const WRITE_LIMIT_MS = 45_000;
@@ -49,16 +65,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * 连上模块里的一个文件（`id` 是 /open 回答的文件编号）：经请求取到快照就回答（取不到就以失败结束），事件流随后在后台连。
  * `report(event)`：取到的快照（{ type: 'snapshot', …/snapshot 的回答 }）、事件流里模块的事件（change、status、conflict、saved 等），
- * 以及这一页自己的 write-start、write-end（带 receipt）、write-failed（带 error、这批写的 paths，parked 为真表示编辑器把它们搁置、不再重试）、
+ * 以及这一页自己的 write-start、write-end（带 receipt）、write-failed（带 error、这批写的 paths，parked 为真表示编辑器把它们搁置、不再重试，
+ * dropped 为真表示编辑器认作文档被删了、丢掉这处改动、不再重试，unknown 为真表示结果不明、开始对账）、checked（对账完成）、
  * connection、gone（不再重连，带 error），外壳据此显示保存状态和提示。
  * 回答 { capability, initial, sync, close }：capability 交给运行时；initial 是启动时取到的快照；sync 是同步的状态（诊断和测试台读它）：
  * snapshots 是经请求取到的快照份数，events 是事件流里收到的事件条数（不含 ping、reset），resets 是收到 reset 的次数，connections 是各条连接的时序；
  * `stallMs`：事件流这么久没有字节、后台重取快照这么久没回答就当断了（默认 STALL_MS，单元测试用短值）。
+ * `readMs`：编辑器的读、对账取快照的时限（默认 READ_MS，单元测试用短值）。
  * `attemptMs`、`limitMs`：写入每次请求的时限、一批的总时限（默认 WRITE_ATTEMPT_MS、WRITE_LIMIT_MS，单元测试用短值）。
- * close() 停掉事件流和后台重取、不再重连（单元测试用；视图里页面关了它就停了）。`signal` 中止时也一样（启动停下时，startup.mjs）：
+ * close() 停掉事件流、后台重取和对账、不再重连（单元测试用；视图里页面关了它就停了）。`signal` 中止时也一样（启动停下时，startup.mjs）：
  * 还没取到快照就以失败结束，迟到的快照和事件都不再交出去；关了之后的写不再发给模块，以 unavailable 失败。
  */
-export async function connectDb({ id, session, report, signal, stallMs = STALL_MS, attemptMs = WRITE_ATTEMPT_MS, limitMs = WRITE_LIMIT_MS }) {
+export async function connectDb({ id, session, report, signal, stallMs = STALL_MS, readMs = READ_MS, attemptMs = WRITE_ATTEMPT_MS, limitMs = WRITE_LIMIT_MS }) {
   // 这一页的写的标记，重连后不变。视图不是安全上下文，没有 crypto.randomUUID。
   const origin = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   const base = `files/files/${id}`; // files 服务里的 /files/<编号>
@@ -66,10 +84,19 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
   const sync = { connected: false, position: null, events: 0, reconnects: 0, snapshots: 0, resets: 0, error: null, gone: null, connections: [] };
   let closed = false;
   let current = null; // 这一次连接的 AbortController
+  const halt = new AbortController(); // 关了就中止后台重取（事件流续不上、对账）
   let hashEpoch = null;
   const hashes = new Map(); // 路径 → { hash, seq }：模块里这个文档的哈希（null：不存在）
   let batches = 0; // 这一页发过的批数，写入编号是 `${origin}-${batches}`
   let sending = Promise.resolve(); // 排在最后的一批写
+  // 对账（见文件头）：doubts 数结果不明的批，checked 是已经对过账的批数；doubted 是这些批写到的路径
+  // （不清掉：那批可能晚些才在模块里执行，它的 change 要交给编辑器）。
+  let doubts = 0;
+  let checked = 0;
+  const doubted = new Set();
+  let reconciling = false;
+  // 对账的快照已经包含到的位置（事件流连着时它不推进事件流的位置）：之后才到的、序号不大于它的 change 不再交给编辑器，别的事件照常交给外壳。
+  let covered = null;
 
   const remember = (epoch, seq, entries) => {
     if (epoch !== hashEpoch) {
@@ -81,28 +108,55 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
   const rememberSnapshot = (snapshot) => remember(snapshot.epoch, snapshot.seq, snapshot.documents.map((doc) => [doc.path, doc.sha256]));
 
   // 只有一个「当前」快照请求（reading），同时进行的读共用它。给了 `signal`（事件流续不上后的后台重取，带截止，关了也中止）
-  // 就换掉在途的：中止旧请求，另发一次，之后的读共用新的这次、跟着它成败。被换掉的请求哪怕回答已经到了，也不记哈希、不交出去，
-  // 以 unavailable 结束（编辑器按契约重试）。
-  let reading = null; // { promise, abort }
-  const snapshot = (signal) => {
-    if (reading && !signal) return reading.promise;
-    reading?.abort.abort(new Error('换成了新的取快照'));
+  // 就换掉在途的：中止旧请求，另发一次，之后的读共用新的这次、跟着它成败。被换掉、中止了的请求（dead）哪怕回答已经到了，也不记哈希、不交出去，
+  // 以 unavailable 结束（编辑器按契约重试）。给了 `limit`（编辑器的读）时这次请求过了时限就中止；启动那一次不设时限。
+  // 编辑器的读共用别人发的请求时（如后台重取），读自己的时限（read）照样算：到时只是这次读不再等，请求本身（后台重取按它自己的截止）不动，
+  // 它也不再算「当前」，之后的读另发请求，不搭在它上面。
+  let reading = null; // { promise, abort, dead }
+  const request = (signal, limit) => {
+    if (reading && !signal) return reading;
+    if (reading) {
+      reading.dead = true;
+      reading.abort.abort(new Error('换成了新的取快照'));
+    }
     const abort = new AbortController();
-    signal?.addEventListener('abort', () => abort.abort(signal.reason), { once: true });
-    const mine = { abort };
+    const mine = { abort, dead: false };
+    const stop = (reason) => {
+      mine.dead = true;
+      if (reading === mine) reading = null; // 之后的读另发请求
+      abort.abort(reason);
+    };
+    const onAbort = () => stop(signal.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = limit && setTimeout(() => stop(new Error(`取快照 ${limit / 1000} 秒没有回答`)), limit);
     mine.promise = call(`${base}/snapshot`, undefined, { signal: abort.signal }).then((value) => {
-      if (reading !== mine) throw new ServiceError('unavailable', '这次取快照已被新的换掉');
+      if (mine.dead) throw new ServiceError('unavailable', '这次取快照已被新的换掉或中止了');
       rememberSnapshot(value);
       return value;
     }).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort); // 对账、事件流的重取共用关闭时的 signal，不留下监听
       if (reading === mine) reading = null;
     });
     reading = mine;
-    return mine.promise;
+    return mine;
   };
+  const snapshot = (signal, limit) => request(signal, limit).promise;
   const artifactError = (error) => new ArtifactError(CODES[error.code] ?? 'unavailable', error.message, error.paths);
+  // 编辑器的读：共用在途的请求，但自己的时限（readMs）从读开始算起，不管共用的是谁发的请求。
+  const read = () => {
+    const shared = request(undefined, readMs);
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (reading === shared) reading = null;
+        reject(new ServiceError('unavailable', `读快照 ${readMs / 1000} 秒没有回答`));
+      }, readMs);
+    });
+    return Promise.race([shared.promise, late]).catch((error) => Promise.reject(artifactError(error))).finally(() => clearTimeout(timer));
+  };
   const listing = async (collection) => {
-    const { epoch, seq, documents } = await snapshot().catch((error) => Promise.reject(artifactError(error)));
+    const { epoch, seq, documents } = await read();
     return { epoch, seq, documents: documents.filter((doc) => collectionOf(doc.path) === collection).map(({ path, data }) => ({ path, data })) };
   };
 
@@ -111,28 +165,45 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
   let initialSnapshot = null;
   let told = true; // 外壳现在以为连着：它一开始就当连着（save-state），所以第一次连事件流就失败也要报断开
 
-  // 例程的前半：经请求取快照，记下位置和哈希，照原来事件流里的快照那样交出去。不是启动那一份时告诉编辑器从这里重读。
-  // 启动那一次不设截止（慢了由 startup.mjs 提示）；后台重取（`background`）STALL_MS 没回答、或关了，就中止这次请求、以失败结束，走断线退避。
-  async function resync(background = false) {
-    let value;
-    if (background) {
-      const abort = (current = new AbortController());
-      const timer = setTimeout(() => abort.abort(new Error(`取快照 ${stallMs / 1000} 秒没有回答`)), stallMs);
+  // 例程的前半：经请求取快照，记下位置和哈希，照原来事件流里的快照那样交出去。不是启动那一份时告诉编辑器从这里重读，
+  // changes 带上结果不明的批写到的路径在快照里的值（编辑器听到的事件已经到了这个 seq 时它不整表重读，带上值这些路径才对得上）。
+  // 这次请求发出时已经结果不明的批，这份快照都覆盖了：记作对过账，都对完了报 checked（排在 snapshot 后面，保存状态按快照算）。
+  // 事件流续不上和对账共用这一个例程；在途的被新的换掉时（事件流续不上时总是另发一次），旧的哪怕回答到了也作废，以失败结束。
+  // 启动那一次不设截止（慢了由 startup.mjs 提示）；后台重取（给了 `limit`：事件流的 STALL_MS、对账的 READ_MS）到时限或关了，
+  // 就中止这次请求、以失败结束，由调的一方退避重试。
+  let resyncing = null; // 在途的后台重取：{ promise }
+  function resync(limit, check = false) {
+    const from = doubts;
+    const mine = {};
+    mine.promise = (async () => {
       try {
-        value = await snapshot(abort.signal);
+        const value = await (limit ? snapshot(halt.signal, limit) : snapshot());
+        if (closed) throw new ServiceError('unavailable', '已停止同步：事件流关了');
+        const event = { type: 'snapshot', ...value };
+        // 事件流连着时（对账）回答可能晚于之后的事件：比已经处理到的位置旧的，不把位置往回拉，照样告诉编辑器（它按 seq 处理）；外壳的保存状态怎么算由 save-state.mjs 按序号判断，旧快照照样交给它。
+        // 对账（`check`）在事件流有位置时不推进它：快照之前还没到的事件（如 conflict）照常经事件流交给外壳，只记下快照包含到哪里。
+        const behind = sync.position?.epoch === value.epoch && value.seq < sync.position.seq;
+        if (!behind) {
+          if (check && sync.position) covered = { epoch: value.epoch, seq: value.seq };
+          else sync.position = { epoch: value.epoch, seq: value.seq };
+        }
+        sync.snapshots += 1;
+        if (initialSnapshot === null) initialSnapshot = event;
+        else {
+          const changes = Object.fromEntries([...doubted].map((path) => [path, value.documents.find((doc) => doc.path === path)?.data ?? null]));
+          for (const listener of listeners) listener({ changes, resync: true, epoch: value.epoch, seq: value.seq });
+        }
+        report(event); // 快照比已知的旧时怎么算，由保存状态按序号判断（save-state.mjs）
+        if (from > checked) {
+          checked = from;
+          if (checked === doubts) report({ type: 'checked' });
+        }
       } finally {
-        clearTimeout(timer);
+        if (resyncing === mine) resyncing = null;
       }
-    } else {
-      value = await snapshot();
-    }
-    if (closed) throw new ServiceError('unavailable', '已停止同步：事件流关了');
-    const event = { type: 'snapshot', ...value };
-    sync.position = { epoch: value.epoch, seq: value.seq };
-    sync.snapshots += 1;
-    if (initialSnapshot === null) initialSnapshot = event;
-    else for (const listener of listeners) listener({ changes: {}, resync: true, epoch: value.epoch, seq: value.seq });
-    report(event);
+    })();
+    resyncing = mine;
+    return mine.promise;
   }
 
   // 一条事件：交给编辑器、外壳。回答 'reset'（模块说续不上）或 null。
@@ -149,7 +220,8 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
     sync.events += 1;
     if (event.type === 'change') {
       remember(event.epoch, event.seq, Object.entries(event.hashes));
-      if (event.origin !== origin) {
+      const included = covered?.epoch === event.epoch && event.seq <= covered.seq; // 对账的快照已经含了：不再套一遍
+      if (!included && (event.origin !== origin || Object.keys(event.changes).some((path) => doubted.has(path)))) {
         const change = { changes: event.changes, epoch: event.epoch, seq: event.seq, ...(event.actor === 'agent' ? { author: 'agent' } : {}) };
         for (const listener of listeners) listener(change);
       }
@@ -213,14 +285,27 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
     }
   }
 
+  // 断开了要告诉外壳（第一次连就失败也报；reset 后马上重取不算断开，重取失败了才报）。
+  const disconnected = () => {
+    if (!told) return;
+    told = false;
+    report({ type: 'connection', connected: false });
+  };
+  // 模块回答的 not_found（不是没带正文的 404，那种 failureOf 当 unavailable）：文件或编号没了，不再重连。事件流、对账收到都这样收尾。
+  const goneWith = (failure) => {
+    disconnected();
+    sync.gone = failure.message;
+    report({ type: 'gone', error: failure });
+  };
+
   async function stream() {
     // fresh：这次连接紧跟在取快照之后（启动那一份也算）。这样的连接收到 reset 就是「刚取完又续不上」，按 resets 退避。
-    for (let failures = 0, resets = 0, fresh = true; !closed; ) {
+    for (let failures = 0, resets = 0, fresh = true; !closed && !sync.gone; ) {
       let failure = null;
       let outcome = null;
       try {
         if (!sync.position) {
-          await resync(true);
+          await resync(stallMs);
           fresh = true;
         }
         outcome = await listen();
@@ -231,18 +316,9 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
       }
       const was = sync.connected;
       sync.connected = false;
-      if (closed) return; // 关了（含启动停下）：什么都不再交出去
-      // 断开了要告诉外壳（第一次连就失败也报；reset 后马上重取不算断开，重取失败了才报）。
-      const disconnected = () => {
-        if (!told) return;
-        told = false;
-        report({ type: 'connection', connected: false });
-      };
-      // 模块回答的 not_found（不是没带正文的 404，那种 failureOf 当 unavailable）：文件或编号没了，不再重连。
+      if (closed || sync.gone) return; // 关了（含启动停下）、对账时已经 gone：什么都不再交出去
       if (failure instanceof ServiceError && failure.code === 'not_found') {
-        disconnected();
-        sync.gone = failure.message;
-        report({ type: 'gone', error: failure });
+        goneWith(failure);
         return;
       }
       if (outcome === 'reset') {
@@ -265,6 +341,7 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
   const close = () => {
     closed = true;
     current?.abort();
+    halt.abort();
   };
   signal?.addEventListener('abort', close, { once: true });
   if (signal?.aborted) close();
@@ -273,8 +350,12 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
 
   // 发一批写；结果不明就原样重发，直到模块回答，或过了 `deadline`（页面时钟）：那时中止在途的请求、不再重发，以 unavailable 失败。
   // 每次请求最多等 attemptMs。已经不再同步（gone）、或关了（含启动停下）就不发。
+  // 结果不明（unsure）：有一次请求发出了而没得到模块对这个编号的答复。之后直到模块确认或明确拒绝，一直算结果不明：
+  // 放弃（giveUp）时、之后重发收到的不是模块给的失败（平台、桥接层没有模块正文的回答，code 为 unavailable 而 unknown 为假）时，都以结果不明失败。
+  // 一次都没发出（排队时就过了时限）的不算。
   async function deliver(body, deadline) {
-    const giveUp = () => new ServiceError('unavailable', `${limitMs / 1000} 秒内没送到`);
+    let unsure = false;
+    const giveUp = () => Object.assign(new ServiceError('unavailable', `${limitMs / 1000} 秒内没送到`), { unknown: unsure });
     for (let failures = 0; ; failures += 1) {
       if (sync.gone) throw new ServiceError('unavailable', `已停止同步：${sync.gone}`);
       if (closed) throw new ServiceError('unavailable', '已停止同步：事件流关了');
@@ -285,7 +366,9 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
       try {
         return await call(`${base}/write`, body, { signal: abort.signal });
       } catch (error) {
+        if (!error.unknown && unsure && error.code === 'unavailable') error.unknown = true;
         if (!error.unknown || closed) throw error;
+        unsure = true;
         const wait = RETRY_MS[Math.min(failures, RETRY_MS.length - 1)];
         if (performance.now() + wait >= deadline) throw giveUp();
         await sleep(wait);
@@ -313,7 +396,14 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
       if (error.code === 'conflict') for (const { path, actual } of error.paths ?? []) hashes.set(path, { hash: actual, seq: hashes.get(path)?.seq ?? -1 });
       const refusal = artifactError(error);
       // invalid 的改动编辑器搁置、不再重试：外壳按路径一直提示，直到同一路径写成功。
-      report({ type: 'write-failed', error, paths: [...seen], parked: refusal.code === 'invalid' });
+      // not_found（改的文档已被删了）只有一条写时编辑器丢掉这处改动、不再重试；多条的批它拆开各自重发。
+      const unknown = Boolean(error.unknown);
+      report({ type: 'write-failed', error, paths: [...seen], parked: refusal.code === 'invalid', dropped: refusal.code === 'not_found' && writes.length === 1, unknown });
+      if (unknown) {
+        doubts += 1;
+        for (const path of seen) doubted.add(path);
+        if (!reconciling) reconcile();
+      }
       throw refusal;
     }
     remember(receipt.epoch, receipt.seq, Object.entries(receipt.hashes));
@@ -321,9 +411,37 @@ export async function connectDb({ id, session, report, signal, stallMs = STALL_M
     return { epoch: receipt.epoch, seq: receipt.seq, documents: receipt.documents };
   }
 
+  // 对账：用上面的例程取一份晚于所有已经结果不明的批的快照。在途的重取（事件流续不上时的）不打断，等它完，
+  // 它发出时已经结果不明的批就算对过账；还有没对的再自己取。取不到就退避再取；关了、gone 就停；模块回答 not_found（文件或编号没了）照事件流的收尾（gone）。
+  async function reconcile() {
+    reconciling = true;
+    try {
+      for (let failures = 0; checked < doubts && !closed && !sync.gone; ) {
+        if (resyncing) {
+          await resyncing.promise.catch(() => {});
+          continue;
+        }
+        try {
+          await resync(readMs, true);
+          failures = 0;
+        } catch (error) {
+          if (error.code === 'not_found') {
+            goneWith(error);
+            current?.abort(); // 停掉事件流，不再重连
+            return;
+          }
+          // 被事件流的重取换掉了：等那一次，不退避。
+          if (!resyncing && !closed && checked < doubts) await sleep(RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
+        }
+      }
+    } finally {
+      reconciling = false;
+    }
+  }
+
   const capability = {
     async get(path) {
-      const { documents } = await snapshot().catch((error) => Promise.reject(artifactError(error)));
+      const { documents } = await read();
       return documents.find((doc) => doc.path === path)?.data ?? null;
     },
     list: async (collection) => (await listing(collection)).documents,

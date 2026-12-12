@@ -54,14 +54,21 @@ export async function workspaceOf(coda, session) {
   }
 }
 
+// 路径的扩展名要登记过；给了 `only` 时还要是这个格式的。
+function accept(path, only) {
+  const format = formatOf(path);
+  if (only && format !== only) throw new BufferError('not_board', `${path} 不是${only.labels.file}文件，只收 ${only.extensions.join('、')}`);
+}
+
 /**
  * 校验并登记一个文件。`path` 是绝对路径或相对会话工作目录的路径。
+ * `only`：只收这个格式的文件（格式适配器）；按给的路径和解开链接后的真实路径各认一次，不是它的抛 not_board，这时还没有登记任何东西。
  * 回答 { id, project, checkout, path（相对检出目录）, hash }（hash 是登记过的上次内容哈希，没有为 null）。
  */
-export async function registerFile(coda, state, { session, path }) {
+export async function registerFile(coda, state, { session, path, only }) {
   if (typeof session !== 'string' || !session) throw new BufferError('invalid', '要给出会话');
   if (typeof path !== 'string' || !path) throw new BufferError('invalid', '要给出文件路径');
-  formatOf(path);
+  accept(path, only);
   const { checkout, project } = await workspaceOf(coda, session);
   let real;
   try {
@@ -71,7 +78,7 @@ export async function registerFile(coda, state, { session, path }) {
   }
   const rel = relative(checkout, real);
   if (rel === '' || !inside(checkout, real)) throw new BufferError('outside_workspace', '文件不在会话的工作目录之内');
-  formatOf(real);
+  accept(real, only);
   if (!(await stat(real)).isFile()) throw new BufferError('not_found', `不是文件：${path}`);
   const id = fileIdOf(checkout, rel);
   const previous = await readMeta(state, id).catch(() => null);

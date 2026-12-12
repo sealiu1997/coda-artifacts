@@ -1,22 +1,11 @@
-// 白板元素的帮助函数：元素上看得到的文字、规整后的元素、简短描述、批注锚点一行、给 agent 的元素摘要和绘制顺序，
+// 白板元素的帮助函数：元素上看得到的文字、规整后的元素、简短描述、批注锚点的位置描述、给 agent 的元素摘要和绘制顺序，
 // 以及图片摘要（工具不把 data URL 原样交给 agent，换成 { mime, bytes, sha256 }，原图按需经流 image 取）。
-// comments.mjs（投递文字）和 tools.mjs（agent 工具）都从这里取。
+// 白板的格式适配器（board.mjs）和 board@1 的工具（tools.mjs）从这里取；通用的代码路径不直接用它，经适配器。
 import { createHash } from 'node:crypto';
-import { normalizeElement, normalizeImageSource } from './oa/board-core.mjs';
+import { normalizeElement, normalizeImageSource } from '../oa/board-core.mjs';
+import { oneLine } from '../text.mjs';
 
 // ---- 文字 ----
-
-/** 截到 `max` 个 UTF-16 单元以内（coda.tell 按字数算），不拆开代理对。 */
-export function cut(value, max) {
-  if (value.length <= max) return value;
-  const head = value.slice(0, max);
-  return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
-}
-/** 折成一行、截到 `max` 字以内（截了的以「…」结尾）。 */
-export const oneLine = (value, max) => {
-  const flat = String(value ?? '').replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${cut(flat, max - 1)}…` : flat;
-};
 
 /**
  * 元素上看得到的文字，按 OA 的元素类型取（同 whiteboard-core 的 elementPlainText）：便签、形状、分区、文字取 text，箭头取 label，
@@ -58,14 +47,12 @@ export function describeElement(id, element) {
   return `${id}（${element.type}${words ? `：“${words}”` : ''}）`;
 }
 
-/** 锚点一行：线程指着的元素（location.ids，加简短描述），没有元素时是白板上的位置或整块白板。`elements`：元素 id → 元素。 */
-export function anchorLine(thread, elements) {
+/** 锚点指向哪里：线程指着的元素（location.ids，加简短描述），没有元素时是白板上的位置或整块白板。`elements`：元素 id → 元素。 */
+export function anchorWhere(thread, elements) {
   const ids = Array.isArray(thread.location?.ids) ? thread.location.ids.filter((id) => typeof id === 'string') : [];
-  const where = ids.length
+  return ids.length
     ? `元素 ${ids.slice(0, 10).map((id) => describeElement(oneLine(id, 40), elements.get(id))).join('、')}${ids.length > 10 ? ` 等 ${ids.length} 个` : ''}`
     : thread.anchor === '' ? '整块白板' : '白板上的一处位置（不在元素上）';
-  const detail = thread.detail ? `；${oneLine(thread.detail, 300)}` : '';
-  return `锚点：${where}；标签 ${oneLine(thread.label, 80)}${detail}`;
 }
 
 // ---- 给 agent 的元素摘要 ----

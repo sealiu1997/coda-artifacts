@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
-import { elementForAgent, imageDigest } from '../plugin/lib/board-elements.mjs';
+import { elementForAgent, imageDigest } from '../plugin/lib/formats/board-elements.mjs';
 import { createBuffer } from '../plugin/lib/buffer.mjs';
 import { createComments } from '../plugin/lib/comments.mjs';
 import { normalizeImageSource } from '../plugin/lib/oa/board-core.mjs';

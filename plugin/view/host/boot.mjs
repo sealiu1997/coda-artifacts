@@ -102,7 +102,7 @@ try {
       // 只等请求来的快照，不等事件流。启动出错停下时事件流随 signal 断开。
       const db = await boot.step('snapshot', () => connectDb({ id: meta.id, session, report, signal: boot.signal }));
       // 记不下只是下次要从入口选，所以不等它；「换一个白板」等它落定再清（外壳的 setFile）。
-      remembered = boot.track('remember', call('boards/remember', { session, path: meta.path }));
+      remembered = boot.track('remember', call('boards/remember', { session, id: meta.id }));
       return { meta, comments, history, db };
     },
   });
@@ -118,6 +118,7 @@ try {
       load: () => call(`files/files/${meta.id}/deliveries`),
       resend: (row) => (row.thread ? comments.capability.sendToAgent(row.thread) : resendAsk({ id: meta.id, session, to: shell.target(), delivery: row.delivery })),
       labelOf: (thread) => comments.label(thread),
+      agents: () => comments.agents(),
     });
     installRuntime(capabilities);
   });

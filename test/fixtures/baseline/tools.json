@@ -1,0 +1,1908 @@
+{
+  "board.read": {
+    "file": "board.board.json",
+    "title": "Coda Artifacts 示例白板",
+    "meta": {
+      "path": "board/meta",
+      "hash": "7571123166173148c0860fc6a275b4bbe29ac6ef21e89118ee4ab4ec9f2cab6a"
+    },
+    "elements": [
+      {
+        "id": "e1",
+        "type": "text",
+        "text": "Coda Artifacts 示例白板",
+        "x": 0,
+        "y": 0,
+        "hash": "a523a51b6f58e97fc881dfa6780c202fcfa3d77de867292c72d024499801f537"
+      },
+      {
+        "id": "e2",
+        "type": "container",
+        "text": "数据流",
+        "x": 0,
+        "y": 120,
+        "w": 820,
+        "h": 220,
+        "hash": "a4cabd7e9fad3adc958f5d48b2a8ff4ab490b3993e7623e7822f649fcd82c6b6"
+      },
+      {
+        "id": "e3",
+        "type": "shape",
+        "text": "文件",
+        "x": 40,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "821a5ae12115df30bf649b6e68f46a6d98abaecb9c6f55a202bd4f64c12f5b64"
+      },
+      {
+        "id": "e4",
+        "type": "shape",
+        "text": "缓冲层",
+        "x": 320,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "19d0e1512d1b9856a6af31178664aafef4f47d16177ac8616bdc0fa92d3a6e25"
+      },
+      {
+        "id": "e5",
+        "type": "shape",
+        "text": "编辑器",
+        "x": 600,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "98780cd5eff2c56b010a8bc4ba36824eec7ef44d92cf2bbab4a37604f3e6c64a"
+      },
+      {
+        "id": "e6",
+        "type": "arrow",
+        "from": "e3",
+        "to": "e4",
+        "hash": "f632ac54525abf8158d7e70ff27a2a5bd4056982efdeee2561c31363a199380f"
+      },
+      {
+        "id": "e7",
+        "type": "arrow",
+        "from": "e4",
+        "to": "e5",
+        "hash": "1544b51a813d7c5d5dd9f172cae4386e7cb8601accbf6e45d61f7e422b20efc6"
+      },
+      {
+        "id": "e8",
+        "type": "shape",
+        "text": "批注送进会话",
+        "x": 320,
+        "y": 400,
+        "w": 180,
+        "h": 70,
+        "hash": "15c969a31c9acaad6f7c2a802fcd4ea679c5bf84a79dfdaecf8bc8c47f244a1b"
+      },
+      {
+        "id": "e9",
+        "type": "arrow",
+        "from": "e5",
+        "to": "e8",
+        "hash": "61cd0faf6557ef82b426b9af6a80935a5af6e81f183061fe4a40b04be93e13e5"
+      },
+      {
+        "id": "e10",
+        "type": "table",
+        "text": "层, 职责",
+        "x": 0,
+        "y": 520,
+        "hash": "090a9951007d5ec45f80751edcf8943331378bdd2cb7919aa4383ea36531ad1d"
+      },
+      {
+        "id": "e11",
+        "type": "stroke",
+        "x": 600,
+        "y": 330,
+        "hash": "cbab4c8a7d7b0d737af18286dfe36296bac9349f9b548739bb84987950ed8c77"
+      },
+      {
+        "id": "e12",
+        "type": "image",
+        "x": 600,
+        "y": 400,
+        "w": 180,
+        "h": 120,
+        "hash": "fe660ce9a1f5b14c8203f4707da598853688be256866a3ccd893c3f7ce4a8788"
+      }
+    ]
+  },
+  "board.read.ids": {
+    "file": "board.board.json",
+    "title": "Coda Artifacts 示例白板",
+    "meta": {
+      "path": "board/meta",
+      "hash": "7571123166173148c0860fc6a275b4bbe29ac6ef21e89118ee4ab4ec9f2cab6a"
+    },
+    "elements": [
+      {
+        "id": "e1",
+        "type": "text",
+        "text": "Coda Artifacts 示例白板",
+        "x": 0,
+        "y": 0,
+        "hash": "a523a51b6f58e97fc881dfa6780c202fcfa3d77de867292c72d024499801f537"
+      },
+      {
+        "id": "e2",
+        "type": "container",
+        "text": "数据流",
+        "x": 0,
+        "y": 120,
+        "w": 820,
+        "h": 220,
+        "hash": "a4cabd7e9fad3adc958f5d48b2a8ff4ab490b3993e7623e7822f649fcd82c6b6"
+      },
+      {
+        "id": "e3",
+        "type": "shape",
+        "text": "文件",
+        "x": 40,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "821a5ae12115df30bf649b6e68f46a6d98abaecb9c6f55a202bd4f64c12f5b64"
+      },
+      {
+        "id": "e4",
+        "type": "shape",
+        "text": "缓冲层",
+        "x": 320,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "19d0e1512d1b9856a6af31178664aafef4f47d16177ac8616bdc0fa92d3a6e25"
+      },
+      {
+        "id": "e5",
+        "type": "shape",
+        "text": "编辑器",
+        "x": 600,
+        "y": 170,
+        "w": 180,
+        "h": 120,
+        "hash": "98780cd5eff2c56b010a8bc4ba36824eec7ef44d92cf2bbab4a37604f3e6c64a"
+      },
+      {
+        "id": "e6",
+        "type": "arrow",
+        "from": "e3",
+        "to": "e4",
+        "hash": "f632ac54525abf8158d7e70ff27a2a5bd4056982efdeee2561c31363a199380f"
+      },
+      {
+        "id": "e7",
+        "type": "arrow",
+        "from": "e4",
+        "to": "e5",
+        "hash": "1544b51a813d7c5d5dd9f172cae4386e7cb8601accbf6e45d61f7e422b20efc6"
+      },
+      {
+        "id": "e8",
+        "type": "shape",
+        "text": "批注送进会话",
+        "x": 320,
+        "y": 400,
+        "w": 180,
+        "h": 70,
+        "hash": "15c969a31c9acaad6f7c2a802fcd4ea679c5bf84a79dfdaecf8bc8c47f244a1b"
+      },
+      {
+        "id": "e9",
+        "type": "arrow",
+        "from": "e5",
+        "to": "e8",
+        "hash": "61cd0faf6557ef82b426b9af6a80935a5af6e81f183061fe4a40b04be93e13e5"
+      },
+      {
+        "id": "e10",
+        "type": "table",
+        "text": "层, 职责",
+        "x": 0,
+        "y": 520,
+        "hash": "090a9951007d5ec45f80751edcf8943331378bdd2cb7919aa4383ea36531ad1d"
+      },
+      {
+        "id": "e11",
+        "type": "stroke",
+        "x": 600,
+        "y": 330,
+        "hash": "cbab4c8a7d7b0d737af18286dfe36296bac9349f9b548739bb84987950ed8c77"
+      },
+      {
+        "id": "e12",
+        "type": "image",
+        "x": 600,
+        "y": 400,
+        "w": 180,
+        "h": 120,
+        "hash": "fe660ce9a1f5b14c8203f4707da598853688be256866a3ccd893c3f7ce4a8788"
+      }
+    ],
+    "full": [
+      {
+        "id": "board/meta",
+        "path": "board/meta",
+        "data": {
+          "v": 1,
+          "title": "Coda Artifacts 示例白板",
+          "order": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12"
+          ]
+        },
+        "hash": "7571123166173148c0860fc6a275b4bbe29ac6ef21e89118ee4ab4ec9f2cab6a"
+      },
+      {
+        "id": "e3",
+        "path": "elements/e3",
+        "data": {
+          "type": "shape",
+          "kind": "database",
+          "x": 40,
+          "y": 170,
+          "w": 180,
+          "h": 120,
+          "color": "blue",
+          "text": "文件"
+        },
+        "hash": "821a5ae12115df30bf649b6e68f46a6d98abaecb9c6f55a202bd4f64c12f5b64"
+      },
+      {
+        "id": "e10",
+        "path": "elements/e10",
+        "data": {
+          "type": "table",
+          "x": 0,
+          "y": 520,
+          "cols": {
+            "c1": {
+              "at": 1,
+              "w": 120
+            },
+            "c2": {
+              "at": 2,
+              "w": 160
+            }
+          },
+          "rows": {
+            "r1": {
+              "at": 1,
+              "c1": "层",
+              "c2": "职责"
+            },
+            "r2": {
+              "at": 2,
+              "c1": "外壳",
+              "c2": "文件与会话"
+            },
+            "r3": {
+              "at": 3,
+              "c1": "编辑器",
+              "c2": "画布交互"
+            },
+            "r4": {
+              "at": 4,
+              "c1": "缓冲层",
+              "c2": "写回文件"
+            }
+          },
+          "fills": {
+            "r4": {
+              "c2": "yellow"
+            }
+          },
+          "head": true,
+          "color": "white"
+        },
+        "hash": "090a9951007d5ec45f80751edcf8943331378bdd2cb7919aa4383ea36531ad1d"
+      },
+      {
+        "id": "e12",
+        "path": "elements/e12",
+        "data": {
+          "type": "image",
+          "x": 600,
+          "y": 400,
+          "w": 180,
+          "h": 120,
+          "src": {
+            "mime": "image/svg+xml",
+            "bytes": 413,
+            "sha256": "51ea1f4611270d36b5964432692519eb170b270034a0edfaf405f39c7cb6a837"
+          },
+          "style": "watercolor"
+        },
+        "hash": "fe660ce9a1f5b14c8203f4707da598853688be256866a3ccd893c3f7ce4a8788"
+      },
+      {
+        "id": "zz",
+        "path": "elements/zz",
+        "data": null,
+        "hash": null
+      }
+    ]
+  },
+  "board.read.errors": {
+    "noSession": {
+      "code": "no_session",
+      "message": "Coda Artifacts 的工具只能由会话调用：文件按调用会话的工作目录核对",
+      "effects": "none"
+    },
+    "notBoard": {
+      "code": "not_board",
+      "message": "只能打开 .board.json 文件",
+      "effects": "none"
+    },
+    "missing": {
+      "code": "not_found",
+      "message": "文件不存在：nope.board.json",
+      "effects": "none"
+    },
+    "unknownSession": {
+      "code": "unavailable",
+      "message": "查不到会话的工作目录：没有会话 nobody",
+      "effects": "none"
+    }
+  },
+  "board.write.ok": {
+    "written": true,
+    "seq": 1,
+    "hashes": {
+      "elements/e3": "f8a01e8dc5667391acac747ef66b388e7f46ff8b709c0b8db2d71bf25d0ed1c7",
+      "elements/n1": "9b88c1413cd0a94396e565cbf238bbafbf364d8480bef6a9725cb596fd59638c",
+      "elements/e8": null,
+      "board/meta": "0fbc8d8312637fa5d6aa1a6d9120a42af8e33d95759e131c49ea06d3cb04bf7e",
+      "elements/e9": null
+    }
+  },
+  "board.write.conflict": {
+    "written": false,
+    "message": "有文档和你读到的不一样（或新建的已经存在），整批没写。conflicts 里是现在的版本，读过再改。",
+    "conflicts": [
+      {
+        "path": "elements/e3",
+        "expected": "821a5ae12115df30bf649b6e68f46a6d98abaecb9c6f55a202bd4f64c12f5b64",
+        "hash": "f8a01e8dc5667391acac747ef66b388e7f46ff8b709c0b8db2d71bf25d0ed1c7",
+        "current": {
+          "type": "shape",
+          "kind": "database",
+          "x": 40,
+          "y": 170,
+          "w": 180,
+          "h": 120,
+          "color": "blue",
+          "text": "agent 改的文件"
+        }
+      },
+      {
+        "path": "elements/n1",
+        "expected": null,
+        "hash": "9b88c1413cd0a94396e565cbf238bbafbf364d8480bef6a9725cb596fd59638c",
+        "current": {
+          "type": "note",
+          "x": 900,
+          "y": 0,
+          "w": 180,
+          "h": 120,
+          "color": "yellow",
+          "text": "新便签",
+          "tilt": 0
+        }
+      }
+    ]
+  },
+  "board.write.errors": {
+    "otherPath": {
+      "code": "invalid",
+      "message": "只能写 elements/<id> 和 board/meta：board/inks",
+      "effects": "none"
+    },
+    "badPath": {
+      "code": "invalid",
+      "message": "不合法的文档路径：elements/bad id",
+      "effects": "none"
+    },
+    "digestAsSrc": {
+      "code": "invalid",
+      "message": "elements/e12：图片的 src 要是图片的 data URL，不能写 read 给的摘要。改位置、大小、裁剪用 update，只给要改的字段，不带 src；换图才在 src 写新图片的 data URL",
+      "effects": "none"
+    },
+    "notElement": {
+      "code": "invalid",
+      "message": "elements/n9：不是 OA 能读的元素",
+      "effects": "none"
+    },
+    "danglingArrow": {
+      "code": "invalid",
+      "message": "elements/a9：写进文件时会被丢掉（如箭头连着的元素不在），整批没有写入",
+      "effects": "none"
+    },
+    "missingUpdate": {
+      "code": "invalid",
+      "message": "elements/ghost：不是 OA 能读的元素",
+      "effects": "none"
+    }
+  },
+  "artifact.versions": {
+    "file": "board.board.json",
+    "current": 9,
+    "versions": [
+      {
+        "version": 9,
+        "from": 9,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "external",
+        "session": null,
+        "mine": false,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "e2",
+            "n1"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 8,
+        "from": 7,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 6,
+        "from": 6,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "n1",
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 5,
+        "from": 5,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e5"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 4,
+        "from": 4,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s2",
+        "mine": false,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e8"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 3,
+        "from": 2,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "e3",
+            "e4"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 1,
+        "from": 1,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "external",
+        "session": null,
+        "mine": false,
+        "elements": {
+          "count": 12,
+          "ids": [
+            "e1",
+            "e10",
+            "e11",
+            "e12",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9"
+          ]
+        },
+        "meta": true
+      }
+    ]
+  },
+  "artifact.versions.mine": {
+    "file": "board.board.json",
+    "current": 9,
+    "versions": [
+      {
+        "version": 8,
+        "from": 7,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 6,
+        "from": 6,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "n1",
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 5,
+        "from": 5,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e5"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 3,
+        "from": 2,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "e3",
+            "e4"
+          ]
+        },
+        "meta": false
+      }
+    ]
+  },
+  "artifact.versions.mineS2": {
+    "file": "board.board.json",
+    "current": 9,
+    "versions": [
+      {
+        "version": 4,
+        "from": 4,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s2",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e8"
+          ]
+        },
+        "meta": false
+      }
+    ]
+  },
+  "artifact.versions.allFiles": {
+    "session": "s1",
+    "files": [
+      {
+        "file": "board.board.json",
+        "current": 9,
+        "versions": [
+          {
+            "version": 8,
+            "from": 7,
+            "first": "<AT>",
+            "at": "<AT>",
+            "actor": "person",
+            "session": "s1",
+            "mine": true,
+            "elements": {
+              "count": 1,
+              "ids": [
+                "n2"
+              ]
+            },
+            "meta": true
+          },
+          {
+            "version": 6,
+            "from": 6,
+            "first": "<AT>",
+            "at": "<AT>",
+            "actor": "agent",
+            "session": "s1",
+            "mine": true,
+            "elements": {
+              "count": 2,
+              "ids": [
+                "n1",
+                "n2"
+              ]
+            },
+            "meta": true
+          },
+          {
+            "version": 5,
+            "from": 5,
+            "first": "<AT>",
+            "at": "<AT>",
+            "actor": "agent",
+            "session": "s1",
+            "mine": true,
+            "elements": {
+              "count": 1,
+              "ids": [
+                "e5"
+              ]
+            },
+            "meta": false
+          },
+          {
+            "version": 3,
+            "from": 2,
+            "first": "<AT>",
+            "at": "<AT>",
+            "actor": "person",
+            "session": "s1",
+            "mine": true,
+            "elements": {
+              "count": 2,
+              "ids": [
+                "e3",
+                "e4"
+              ]
+            },
+            "meta": false
+          }
+        ]
+      }
+    ]
+  },
+  "artifact.versions.errors": {
+    "unknownFile": {
+      "code": "not_found",
+      "message": "没有 nope.board.json 的版本记录",
+      "effects": "none"
+    },
+    "outside": {
+      "code": "outside_workspace",
+      "message": "文件不在会话的工作目录之内",
+      "effects": "none"
+    }
+  },
+  "artifact.version.summary": {
+    "file": "board.board.json",
+    "version": 6,
+    "title": "Coda Artifacts 示例白板",
+    "elements": [
+      {
+        "id": "e1",
+        "type": "text",
+        "text": "Coda Artifacts 示例白板",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "id": "e2",
+        "type": "container",
+        "text": "数据流",
+        "x": 0,
+        "y": 120,
+        "w": 820,
+        "h": 220
+      },
+      {
+        "id": "e3",
+        "type": "shape",
+        "text": "人改的文件",
+        "x": 40,
+        "y": 170,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "e4",
+        "type": "shape",
+        "text": "人改的缓冲层",
+        "x": 320,
+        "y": 170,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "e5",
+        "type": "shape",
+        "text": "agent 改的编辑器",
+        "x": 600,
+        "y": 170,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "e6",
+        "type": "arrow",
+        "from": "e3",
+        "to": "e4"
+      },
+      {
+        "id": "e7",
+        "type": "arrow",
+        "from": "e4",
+        "to": "e5"
+      },
+      {
+        "id": "e8",
+        "type": "shape",
+        "text": "别的会话改的：很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很",
+        "x": 320,
+        "y": 400,
+        "w": 180,
+        "h": 70
+      },
+      {
+        "id": "e9",
+        "type": "arrow",
+        "from": "e5",
+        "to": "e8"
+      },
+      {
+        "id": "e10",
+        "type": "table",
+        "text": "层, 职责",
+        "x": 0,
+        "y": 520
+      },
+      {
+        "id": "e11",
+        "type": "stroke",
+        "x": 600,
+        "y": 330
+      },
+      {
+        "id": "e12",
+        "type": "image",
+        "x": 600,
+        "y": 400,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "n1",
+        "type": "image",
+        "x": 900,
+        "y": 0,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "n2",
+        "type": "note",
+        "text": "临时便签",
+        "x": 900,
+        "y": 200,
+        "w": 180,
+        "h": 120
+      }
+    ]
+  },
+  "artifact.version.full": {
+    "file": "board.board.json",
+    "version": 9,
+    "meta": {
+      "v": 1,
+      "title": "改过的标题",
+      "order": [
+        "e1",
+        "e2",
+        "e3",
+        "e4",
+        "e5",
+        "e6",
+        "e7",
+        "e8",
+        "e9",
+        "e10",
+        "e11",
+        "e12",
+        "n1"
+      ]
+    },
+    "elements": [
+      {
+        "id": "e1",
+        "data": {
+          "type": "text",
+          "x": 0,
+          "y": 0,
+          "text": "Coda Artifacts 示例白板",
+          "size": "large",
+          "color": "ink"
+        }
+      },
+      {
+        "id": "e2",
+        "data": {
+          "type": "container",
+          "x": 0,
+          "y": 120,
+          "w": 820,
+          "h": 220,
+          "color": "white",
+          "text": "数据流（外部改）"
+        }
+      },
+      {
+        "id": "e3",
+        "data": {
+          "type": "shape",
+          "kind": "database",
+          "x": 40,
+          "y": 170,
+          "w": 180,
+          "h": 120,
+          "color": "blue",
+          "text": "人改的文件"
+        }
+      },
+      {
+        "id": "e4",
+        "data": {
+          "type": "shape",
+          "kind": "rounded",
+          "x": 320,
+          "y": 170,
+          "w": 180,
+          "h": 120,
+          "color": "yellow",
+          "text": "人改的缓冲层"
+        }
+      },
+      {
+        "id": "e5",
+        "data": {
+          "type": "shape",
+          "kind": "rounded",
+          "x": 600,
+          "y": 170,
+          "w": 180,
+          "h": 120,
+          "color": "green",
+          "text": "agent 改的编辑器"
+        }
+      },
+      {
+        "id": "e6",
+        "data": {
+          "type": "arrow",
+          "from": "e3",
+          "to": "e4",
+          "fromSide": "right",
+          "toSide": "left",
+          "head": "both",
+          "dash": false,
+          "color": "ink"
+        }
+      },
+      {
+        "id": "e7",
+        "data": {
+          "type": "arrow",
+          "from": "e4",
+          "to": "e5",
+          "fromSide": "right",
+          "toSide": "left",
+          "head": "both",
+          "dash": false,
+          "color": "ink"
+        }
+      },
+      {
+        "id": "e8",
+        "data": {
+          "type": "shape",
+          "kind": "pill",
+          "x": 320,
+          "y": 400,
+          "w": 180,
+          "h": 70,
+          "color": "pink",
+          "text": "别的会话改的：很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，很长的一段文字，"
+        }
+      },
+      {
+        "id": "e9",
+        "data": {
+          "type": "arrow",
+          "from": "e5",
+          "to": "e8",
+          "fromSide": "bottom",
+          "toSide": "right",
+          "head": "end",
+          "dash": true,
+          "color": "ink"
+        }
+      },
+      {
+        "id": "e10",
+        "data": {
+          "type": "table",
+          "x": 0,
+          "y": 520,
+          "cols": {
+            "c1": {
+              "at": 1,
+              "w": 120
+            },
+            "c2": {
+              "at": 2,
+              "w": 160
+            }
+          },
+          "rows": {
+            "r1": {
+              "at": 1,
+              "c1": "层",
+              "c2": "职责"
+            },
+            "r2": {
+              "at": 2,
+              "c1": "外壳",
+              "c2": "文件与会话"
+            },
+            "r3": {
+              "at": 3,
+              "c1": "编辑器",
+              "c2": "画布交互"
+            },
+            "r4": {
+              "at": 4,
+              "c1": "缓冲层",
+              "c2": "写回文件"
+            }
+          },
+          "fills": {
+            "r4": {
+              "c2": "yellow"
+            }
+          },
+          "head": true,
+          "color": "white"
+        }
+      },
+      {
+        "id": "e11",
+        "data": {
+          "type": "stroke",
+          "x": 600,
+          "y": 330,
+          "points": [
+            0,
+            0,
+            60,
+            10,
+            120,
+            0,
+            180,
+            8
+          ],
+          "color": "terracotta",
+          "width": 4
+        }
+      },
+      {
+        "id": "e12",
+        "data": {
+          "type": "image",
+          "x": 600,
+          "y": 400,
+          "w": 180,
+          "h": 120,
+          "src": {
+            "mime": "image/svg+xml",
+            "bytes": 413,
+            "sha256": "51ea1f4611270d36b5964432692519eb170b270034a0edfaf405f39c7cb6a837"
+          },
+          "style": "watercolor"
+        }
+      },
+      {
+        "id": "n1",
+        "data": {
+          "type": "image",
+          "x": 900,
+          "y": 0,
+          "w": 240,
+          "h": 120,
+          "src": {
+            "mime": "image/png",
+            "bytes": 70,
+            "sha256": "497790947d4666760ce38f3c00e852c71fdb66cae849bae8e9ede352719e1581"
+          }
+        }
+      }
+    ]
+  },
+  "artifact.compare.content": {
+    "file": "board.board.json",
+    "from": 1,
+    "to": 9,
+    "added": [
+      {
+        "id": "n1",
+        "type": "image",
+        "x": 900,
+        "y": 0,
+        "w": 240,
+        "h": 120
+      }
+    ],
+    "removed": [],
+    "changed": [
+      {
+        "id": "e2",
+        "type": "container",
+        "fields": [
+          {
+            "field": "text",
+            "before": "数据流",
+            "after": "数据流（外部改）"
+          }
+        ]
+      },
+      {
+        "id": "e3",
+        "type": "shape",
+        "fields": [
+          {
+            "field": "text",
+            "before": "文件",
+            "after": "人改的文件"
+          }
+        ]
+      },
+      {
+        "id": "e4",
+        "type": "shape",
+        "fields": [
+          {
+            "field": "text",
+            "before": "缓冲层",
+            "after": "人改的缓冲层"
+          }
+        ]
+      },
+      {
+        "id": "e5",
+        "type": "shape",
+        "fields": [
+          {
+            "field": "text",
+            "before": "编辑器",
+            "after": "agent 改的编辑器"
+          }
+        ]
+      },
+      {
+        "id": "e8",
+        "type": "shape",
+        "fields": [
+          {
+            "field": "text",
+            "before": "批注送进会话",
+            "after": "（489 字节，太长不列出）"
+          }
+        ]
+      }
+    ],
+    "meta": {
+      "fields": [
+        {
+          "field": "order",
+          "before": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12"
+          ],
+          "after": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12",
+            "n1"
+          ]
+        },
+        {
+          "field": "title",
+          "before": "Coda Artifacts 示例白板",
+          "after": "改过的标题"
+        }
+      ]
+    }
+  },
+  "artifact.compare.added": {
+    "file": "board.board.json",
+    "from": 5,
+    "to": 6,
+    "added": [
+      {
+        "id": "n1",
+        "type": "image",
+        "x": 900,
+        "y": 0,
+        "w": 180,
+        "h": 120
+      },
+      {
+        "id": "n2",
+        "type": "note",
+        "text": "临时便签",
+        "x": 900,
+        "y": 200,
+        "w": 180,
+        "h": 120
+      }
+    ],
+    "removed": [],
+    "changed": [],
+    "meta": {
+      "fields": [
+        {
+          "field": "order",
+          "before": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12"
+          ],
+          "after": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12",
+            "n1",
+            "n2"
+          ]
+        }
+      ]
+    }
+  },
+  "artifact.compare.removed": {
+    "file": "board.board.json",
+    "from": 6,
+    "to": 7,
+    "added": [],
+    "removed": [
+      {
+        "id": "n2",
+        "type": "note",
+        "text": "临时便签",
+        "x": 900,
+        "y": 200,
+        "w": 180,
+        "h": 120
+      }
+    ],
+    "changed": [],
+    "meta": {
+      "fields": [
+        {
+          "field": "order",
+          "before": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12",
+            "n1",
+            "n2"
+          ],
+          "after": [
+            "e1",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
+            "e12",
+            "n1"
+          ]
+        }
+      ]
+    }
+  },
+  "artifact.compare.reverse": {
+    "file": "board.board.json",
+    "from": 9,
+    "to": 8,
+    "added": [],
+    "removed": [],
+    "changed": [
+      {
+        "id": "e2",
+        "type": "container",
+        "fields": [
+          {
+            "field": "text",
+            "before": "数据流（外部改）",
+            "after": "数据流"
+          }
+        ]
+      },
+      {
+        "id": "n1",
+        "type": "image",
+        "fields": [
+          {
+            "field": "w",
+            "before": 240,
+            "after": 180
+          }
+        ]
+      }
+    ],
+    "meta": null
+  },
+  "artifact.compare.same": {
+    "file": "board.board.json",
+    "from": 3,
+    "to": 3,
+    "added": [],
+    "removed": [],
+    "changed": [],
+    "meta": null
+  },
+  "artifact.version.errors": {
+    "version": {
+      "code": "not_found",
+      "message": "没有版本 99",
+      "effects": "none"
+    },
+    "compare": {
+      "code": "not_found",
+      "message": "没有版本 99",
+      "effects": "none"
+    }
+  },
+  "artifact.restore.conflict": {
+    "restored": false,
+    "conflict": true,
+    "message": "白板在版本 8 之后又变过，现在是版本 9，没有恢复。先用 versions 看看之后的改动，确定还要恢复再带上新的 current。",
+    "current": 9
+  },
+  "artifact.restore.ok": {
+    "restored": true,
+    "version": 10,
+    "changed": [
+      "board/meta",
+      "elements/e2",
+      "elements/e5",
+      "elements/e8",
+      "elements/n1"
+    ]
+  },
+  "artifact.restore.same": {
+    "restored": false,
+    "version": null,
+    "message": "白板已经和版本 3 一样，没有写"
+  },
+  "artifact.restore.versions": {
+    "file": "board.board.json",
+    "current": 10,
+    "versions": [
+      {
+        "version": 10,
+        "from": 10,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "restoredFrom": 3,
+        "elements": {
+          "count": 4,
+          "ids": [
+            "e2",
+            "e5",
+            "e8",
+            "n1"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 9,
+        "from": 9,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "external",
+        "session": null,
+        "mine": false,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "e2",
+            "n1"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 8,
+        "from": 7,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 6,
+        "from": 6,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "n1",
+            "n2"
+          ]
+        },
+        "meta": true
+      },
+      {
+        "version": 5,
+        "from": 5,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "agent",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e5"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 4,
+        "from": 4,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s2",
+        "mine": false,
+        "elements": {
+          "count": 1,
+          "ids": [
+            "e8"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 3,
+        "from": 2,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "person",
+        "session": "s1",
+        "mine": true,
+        "elements": {
+          "count": 2,
+          "ids": [
+            "e3",
+            "e4"
+          ]
+        },
+        "meta": false
+      },
+      {
+        "version": 1,
+        "from": 1,
+        "first": "<AT>",
+        "at": "<AT>",
+        "actor": "external",
+        "session": null,
+        "mine": false,
+        "elements": {
+          "count": 12,
+          "ids": [
+            "e1",
+            "e10",
+            "e11",
+            "e12",
+            "e2",
+            "e3",
+            "e4",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9"
+          ]
+        },
+        "meta": true
+      }
+    ]
+  },
+  "artifact.restore.errors": {
+    "missing": {
+      "code": "not_found",
+      "message": "没有版本 99",
+      "effects": "none"
+    }
+  },
+  "artifact.threads.open": {
+    "file": "board.board.json",
+    "threads": [
+      {
+        "id": "<FIRST>",
+        "label": "Shape \"e3\"",
+        "ids": [
+          "e3",
+          "e4"
+        ],
+        "status": "open",
+        "agent": "delivered",
+        "messages": 2,
+        "last": {
+          "author": "person",
+          "text": "再加个边框"
+        }
+      },
+      {
+        "id": "<SECOND>",
+        "label": "Whole board",
+        "ids": [],
+        "status": "open",
+        "agent": null,
+        "messages": 1,
+        "last": {
+          "author": "person",
+          "text": "整块白板的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再"
+        }
+      },
+      {
+        "id": "<t#1>",
+        "label": "Board position",
+        "ids": [],
+        "status": "open",
+        "agent": null,
+        "messages": 1,
+        "last": {
+          "author": "person",
+          "text": "这里空着"
+        }
+      }
+    ]
+  },
+  "artifact.thread": {
+    "file": "board.board.json",
+    "thread": {
+      "id": "<FIRST>",
+      "anchor": "#wb-e3",
+      "label": "Shape \"e3\"",
+      "detail": "数据库形状",
+      "location": {
+        "x": 40,
+        "y": 170,
+        "ids": [
+          "e3",
+          "e4"
+        ]
+      },
+      "status": "open",
+      "messages": [
+        {
+          "id": "<m#1>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这个改成红色",
+          "at": "<AT>"
+        },
+        {
+          "id": "<m#2>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "再加个边框",
+          "at": "<AT>",
+          "to": [
+            "Agent"
+          ]
+        }
+      ],
+      "agent": {
+        "status": "delivered"
+      }
+    }
+  },
+  "artifact.reply": {
+    "file": "board.board.json",
+    "thread": {
+      "id": "<FIRST>",
+      "anchor": "#wb-e3",
+      "label": "Shape \"e3\"",
+      "detail": "数据库形状",
+      "location": {
+        "x": 40,
+        "y": 170,
+        "ids": [
+          "e3",
+          "e4"
+        ]
+      },
+      "status": "open",
+      "messages": [
+        {
+          "id": "<m#1>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这个改成红色",
+          "at": "<AT>"
+        },
+        {
+          "id": "<m#2>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "再加个边框",
+          "at": "<AT>",
+          "to": [
+            "Agent"
+          ]
+        },
+        {
+          "id": "<m#3>",
+          "author": {
+            "kind": "agent",
+            "name": "Agent"
+          },
+          "text": "改好了，颜色和边框都加上了",
+          "at": "<AT>"
+        }
+      ],
+      "agent": {
+        "status": "replied"
+      }
+    }
+  },
+  "artifact.resolve": {
+    "file": "board.board.json",
+    "thread": {
+      "id": "<FIRST>",
+      "anchor": "#wb-e3",
+      "label": "Shape \"e3\"",
+      "detail": "数据库形状",
+      "location": {
+        "x": 40,
+        "y": 170,
+        "ids": [
+          "e3",
+          "e4"
+        ]
+      },
+      "status": "resolved",
+      "messages": [
+        {
+          "id": "<m#1>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这个改成红色",
+          "at": "<AT>"
+        },
+        {
+          "id": "<m#2>",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "再加个边框",
+          "at": "<AT>",
+          "to": [
+            "Agent"
+          ]
+        },
+        {
+          "id": "<m#3>",
+          "author": {
+            "kind": "agent",
+            "name": "Agent"
+          },
+          "text": "改好了，颜色和边框都加上了",
+          "at": "<AT>"
+        }
+      ],
+      "agent": {
+        "status": "replied"
+      },
+      "resolvedBy": {
+        "kind": "agent",
+        "name": "Agent"
+      }
+    }
+  },
+  "artifact.threads.resolved": {
+    "file": "board.board.json",
+    "threads": [
+      {
+        "id": "<FIRST>",
+        "label": "Shape \"e3\"",
+        "ids": [
+          "e3",
+          "e4"
+        ],
+        "status": "resolved",
+        "agent": "replied",
+        "messages": 3,
+        "last": {
+          "author": "agent",
+          "text": "改好了，颜色和边框都加上了"
+        }
+      }
+    ]
+  },
+  "artifact.threads.all": {
+    "file": "board.board.json",
+    "threads": [
+      {
+        "id": "<FIRST>",
+        "label": "Shape \"e3\"",
+        "ids": [
+          "e3",
+          "e4"
+        ],
+        "status": "resolved",
+        "agent": "replied",
+        "messages": 3,
+        "last": {
+          "author": "agent",
+          "text": "改好了，颜色和边框都加上了"
+        }
+      },
+      {
+        "id": "<SECOND>",
+        "label": "Whole board",
+        "ids": [],
+        "status": "open",
+        "agent": null,
+        "messages": 1,
+        "last": {
+          "author": "person",
+          "text": "整块白板的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再松一点，的布局再"
+        }
+      },
+      {
+        "id": "<t#1>",
+        "label": "Board position",
+        "ids": [],
+        "status": "open",
+        "agent": null,
+        "messages": 1,
+        "last": {
+          "author": "person",
+          "text": "这里空着"
+        }
+      }
+    ]
+  },
+  "artifact.thread.errors": {
+    "thread": {
+      "code": "not_found",
+      "message": "没有这个批注线程：<t#1>",
+      "effects": "none"
+    },
+    "reply": {
+      "code": "not_found",
+      "message": "没有这个批注线程：<t#1>",
+      "effects": "none"
+    },
+    "resolve": {
+      "code": "not_found",
+      "message": "没有这个批注线程：<t#1>",
+      "effects": "none"
+    },
+    "emptyReply": {
+      "code": "invalid",
+      "message": "批注不能为空",
+      "effects": "none"
+    }
+  },
+  "board.image": {
+    "svg": {
+      "status": 200,
+      "headers": {
+        "content-length": "413",
+        "content-type": "image/svg+xml"
+      },
+      "length": 413,
+      "sha256": "51ea1f4611270d36b5964432692519eb170b270034a0edfaf405f39c7cb6a837"
+    },
+    "png": {
+      "status": 200,
+      "headers": {
+        "content-length": "70",
+        "content-type": "image/png"
+      },
+      "length": 70,
+      "sha256": "497790947d4666760ce38f3c00e852c71fdb66cae849bae8e9ede352719e1581",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    }
+  },
+  "board.image.errors": {
+    "notImage": {
+      "code": "invalid",
+      "message": "元素 e3 不是图片",
+      "effects": "none"
+    },
+    "missing": {
+      "code": "not_found",
+      "message": "没有这个元素：zz",
+      "effects": "none"
+    },
+    "notEmbedded": {
+      "code": "invalid",
+      "message": "元素 n2 的 src 不是内嵌的图片（/_blob/0123456789abcdef0123456789abcdef），插件里没有它的原图",
+      "effects": "none"
+    },
+    "noSession": {
+      "code": "no_session",
+      "message": "Coda Artifacts 的工具只能由会话调用：文件按调用会话的工作目录核对",
+      "effects": "none"
+    },
+    "badFile": {
+      "code": "not_board",
+      "message": "只能打开 .board.json 文件",
+      "effects": "none"
+    }
+  }
+}

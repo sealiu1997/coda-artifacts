@@ -38,10 +38,13 @@ export const NO_RESEND = '不能重发：这次没存请求原文，在白板上
  * 模块的 { threads, ask } → 外壳的列表，新的在前：[{ thread（ask 为 null）, delivery（投递编号）, label, ok, retry, text }]。
  * 批注按线程重发；Ask 按投递编号重发，模块没存请求原文的（resendable 不为真）重发不了，retry 为假，text 后面写明不能重发和原因。
  * `labelOf(thread)`：线程的标签（编辑器给的，如 Shape "文件"），没有就写线程编号。
+ * `agents`：线程自己的 agent 状态 [{ thread, status }]（delivered、replied）。线程在投递记录里找不到（早先的投递滑出了模块读的最近若干行，
+ * 或是 agent 自己回复了一个没投递过的线程）时，在列表最后加一条只说线程自身状态的提示（hint 为真）：不是一次投递，没有时间、不参与排序、
+ * 不进 deliverySummary、不能重发，不盖过真实记录；真实的投递记录仍是排序、汇总和重发的唯一依据。
  */
-export function deliveryRows({ threads = {}, ask = null }, { labelOf = () => null, sessions = [], now = new Date() } = {}) {
+export function deliveryRows({ threads = {}, ask = null }, { labelOf = () => null, agents = [], sessions = [], now = new Date() } = {}) {
   const entries = [...Object.values(threads), ...(ask ? [ask] : [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  return entries.map((entry) => {
+  const rows = entries.map((entry) => {
     const ask = entry.kind === 'ask';
     const state = deliveryState(entry, { sessions, now });
     const stuck = state.retry && ask && entry.resendable !== true;
@@ -54,11 +57,27 @@ export function deliveryRows({ threads = {}, ask = null }, { labelOf = () => nul
       ...(stuck ? { text: `${state.text}。${NO_RESEND}` } : {}),
     };
   });
+  const hints = agents.filter(({ thread, status }) => !Object.hasOwn(threads, thread) && Object.hasOwn(AGENT_HINTS, status)).map(({ thread, status }) => ({
+    thread,
+    delivery: null,
+    label: `批注 ${labelOf(thread) ?? thread}`,
+    ok: true,
+    retry: false,
+    hint: true,
+    text: AGENT_HINTS[status],
+  }));
+  return [...rows, ...hints];
 }
+
+// 线程自己的 agent 状态的说法：不说「已送进会话」（那是一次投递的结果），replied 也可能是 agent 自己回复了一个没投递过的线程。
+const AGENT_HINTS = {
+  delivered: '线程记着已送达，具体的投递记录已不在最近的记录里',
+  replied: 'agent 已回复这个线程；没有它的投递记录（agent 自己回复的，或记录已不在最近的记录里）',
+};
 
 /** 外壳栏上的一行（看最新的一条，`rows` 是 deliveryRows 的结果）：{ state: ok | fail, text }；没有投递为 null。 */
 export function deliverySummary(rows) {
-  const [latest] = rows;
+  const latest = rows.find((row) => !row.hint);
   if (!latest) return null;
   if (latest.ok) return { state: 'ok', text: '已送进会话 · 闲着时发一句话它才读到' };
   return { state: 'fail', text: latest.retry ? '没送到 · 点开重发' : '没送到 · 不能重发：没存请求原文' };

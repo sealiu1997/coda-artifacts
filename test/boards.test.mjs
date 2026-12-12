@@ -2,10 +2,11 @@
 // 以及入口的按路径打开（输入的整理，和交给 /open 后的核对）。
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { boardsHandler } from '../plugin/lib/boards.mjs';
 import { createBuffer } from '../plugin/lib/buffer.mjs';
+import { registerFile, sha256 } from '../plugin/lib/files.mjs';
 import { filesHandler } from '../plugin/lib/service.mjs';
 import { pathOfInput, problemOfInput } from '../plugin/view/host/entry.mjs';
 import { mockCoda, request, SAMPLE, tempDir, workspaceOf } from './support/mock-coda.mjs';
@@ -20,6 +21,14 @@ const post = async (handler, path, body) => {
   const response = await request(handler, 'POST', path, body);
   return { status: response.status, body: await response.json() };
 };
+
+// 在会话的工作目录里放一份白板文件并登记（和视图 /open 一样），回答文件编号。
+async function open(env, session, path) {
+  const file = join(env.mock.threads[session].path, path);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, '{}');
+  return (await registerFile(env.mock.coda, env.state, { session, path })).id;
+}
 
 test('列出工作目录里的 .board.json：逐层按名字排序，不进 node_modules 和点开头的目录', async () => {
   const { workspace, handler } = await start();
@@ -52,21 +61,139 @@ test('缺会话、查不到会话、不认识的地址', async () => {
 });
 
 test('上次打开的白板：按会话记在状态目录里，各会话分开；清掉后没有；会话编号散列后作文件名', async () => {
-  const { handler, state } = await start();
+  const env = await start();
+  const { handler, state, workspace, mock } = env;
+  mock.threads['s2/../x'] = workspaceOf(workspace);
+  mock.threads.s3 = workspaceOf(workspace);
+  const a = await open(env, 's1', 'docs/a.board.json');
+  const b = await open(env, 's2/../x', 'b.board.json');
   assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
-  assert.deepEqual((await post(handler, '/remember', { session: 's1', path: 'docs/a.board.json' })).body, {});
-  await post(handler, '/remember', { session: 's2/../x', path: 'b.board.json' });
+  assert.deepEqual((await post(handler, '/remember', { session: 's1', id: a })).body, {});
+  await post(handler, '/remember', { session: 's2/../x', id: b });
   assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: 'docs/a.board.json' });
   assert.deepEqual((await post(handler, '/last', { session: 's2/../x' })).body, { path: 'b.board.json' });
   assert.deepEqual((await post(handler, '/last', { session: 's3' })).body, { path: null });
   for (const name of await readdir(join(state, 'last'))) assert.match(name, /^[0-9a-f]{24}\.json$/);
   // 重启模块（新的处理函数，同一个状态目录）还记得。
-  const again = boardsHandler(mockCoda({ state }).coda, SAMPLE, state);
+  const again = boardsHandler(mockCoda({ state, threads: mock.threads }).coda, SAMPLE, state);
   assert.deepEqual((await post(again, '/last', { session: 's1' })).body, { path: 'docs/a.board.json' });
   assert.deepEqual((await post(handler, '/forget', { session: 's1' })).body, {});
   assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
   assert.deepEqual((await post(handler, '/last', { session: 's2/../x' })).body, { path: 'b.board.json' });
-  assert.equal((await post(handler, '/remember', { session: 's1' })).body.error.code, 'invalid');
+});
+
+test('上次打开：/remember 没给文件编号、给的编号没登记过：报错，不写记录', async () => {
+  const env = await start();
+  const { handler, state } = env;
+  const rejected = [{ session: 's1' }, { session: 's1', id: '' }, { session: 's1', path: 'a.board.json' }];
+  for (const body of rejected) assert.equal((await post(handler, '/remember', body)).body.error.code, 'invalid');
+  for (const id of ['0'.repeat(24), 'not-an-id']) {
+    const response = await post(handler, '/remember', { session: 's1', id });
+    assert.equal(response.status, 404);
+    assert.equal(response.body.error.code, 'not_found');
+  }
+  assert.deepEqual(await readdir(join(state, 'last')).catch(() => []), []);
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
+});
+
+test('上次打开：会话换了工作目录后当没有记录，换回来又有；没有工作目录的旧记录当没有', async () => {
+  const env = await start();
+  const { handler, state, workspace, mock } = env;
+  const other = await tempDir('coda-artifacts-ws2-');
+  await post(handler, '/remember', { session: 's1', id: await open(env, 's1', 'a.board.json') });
+  const file = join(state, 'last', `${sha256('s1').slice(0, 24)}.json`);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).checkout, workspace);
+  mock.threads.s1 = workspaceOf(other);
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
+  mock.threads.s1 = workspaceOf(workspace);
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: 'a.board.json' });
+  // 0.1.2 之前写下的记录没有 checkout：不论会话现在在哪个工作目录都当没有，视图回到选择页。
+  await writeFile(file, JSON.stringify({ session: 's1', path: 'old.board.json', at: '2026-01-01T00:00:00.000Z' }) + '\n');
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
+  mock.threads.s1 = workspaceOf(other);
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
+});
+
+// 让 s1 的第 `nth` 次工作目录查询停在测试控制的点上：回答 { release, reached }，reached 在查询到达那一刻落定。
+function holdQuery(mock, nth = 1) {
+  const query = mock.coda.query;
+  let calls = 0;
+  let release;
+  let reach;
+  const gate = new Promise((resolve) => (release = resolve));
+  const reached = new Promise((resolve) => (reach = resolve));
+  mock.coda.query = async (resource, ...rest) => {
+    if (resource.id === 's1' && ++calls === nth) {
+      reach();
+      await gate;
+    }
+    return query(resource, ...rest);
+  };
+  return { release, reached, calls: () => calls };
+}
+
+// 发一个请求并等它到达模块：请求体读完就是到达的时刻，从那里到入队只有微任务，再等一轮 setImmediate 它就已经在队里。回答 { done }：回答。
+async function sendArrived(handler, path, body) {
+  const request = new Request(`http://service${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  let arrive;
+  const arrived = new Promise((resolve) => (arrive = resolve));
+  const readBody = request.json.bind(request);
+  request.json = async () => {
+    const parsed = await readBody();
+    arrive();
+    return parsed;
+  };
+  const done = handler(request, { caller: { local: true }, signal: new AbortController().signal }).then(async (response) => ({ status: response.status, body: await response.json() }));
+  await arrived;
+  await new Promise((resolve) => setImmediate(resolve));
+  return { done };
+}
+
+// 排头的 last 停在查工作目录那一步上，remember、forget 按 order 的先后到达、在它后面排队；放开后按到达的先后执行：
+// 先 remember 后 forget，最后没有记录（remember 生效后被清掉）；先 forget 后 remember，最后是 remember 记下的（remember 确实生效）。
+for (const [order, expected] of [[['remember', 'forget'], null], [['forget', 'remember'], 'b.board.json']]) {
+  test(`上次打开：同一个会话的 last、remember、forget 按到达的先后执行（${order.join('、')}），慢的请求不会盖掉之后到的；别的会话不受影响`, async () => {
+    const env = await start();
+    const { handler, workspace, mock } = env;
+    mock.threads.s2 = workspaceOf(workspace);
+    const [a, b, c] = [await open(env, 's1', 'a.board.json'), await open(env, 's1', 'b.board.json'), await open(env, 's2', 'c.board.json')];
+    await post(handler, '/remember', { session: 's1', id: a });
+    const hold = holdQuery(mock);
+    const slow = post(handler, '/last', { session: 's1' });
+    try {
+      await hold.reached;
+      const bodies = { remember: { session: 's1', id: b }, forget: { session: 's1' } };
+      const queued = [];
+      for (const name of order) queued.push((await sendArrived(handler, `/${name}`, bodies[name])).done);
+      // s2 的请求不排在 s1 的后面。
+      assert.deepEqual((await post(handler, '/remember', { session: 's2', id: c })).body, {});
+      assert.deepEqual((await post(handler, '/last', { session: 's2' })).body, { path: 'c.board.json' });
+      hold.release();
+      assert.deepEqual((await slow).body, { path: 'a.board.json' }); // 排头的看到的是它之前的记录
+      assert.deepEqual(await Promise.all(queued), [{ status: 200, body: {} }, { status: 200, body: {} }]);
+      assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: expected });
+    } finally {
+      hold.release(); // 断言失败时也放开，不让测试挂住
+    }
+  });
+}
+
+test('上次打开：打开 A 之后、/remember 到达之前会话换了工作目录（新目录里也有同名白板）：记的是 A 登记的目录和路径', async () => {
+  const env = await start();
+  const { handler, state, workspace, mock } = env;
+  const other = await tempDir('coda-artifacts-ws2-');
+  const a = await open(env, 's1', 'a.board.json');
+  mock.threads.s1 = workspaceOf(other);
+  await open(env, 's1', 'a.board.json'); // 新目录里的同名白板（会话现在就在这里）
+  // A 是在 workspace 里打开的，/remember 到达时会话已经在 other 了。
+  assert.deepEqual((await post(handler, '/remember', { session: 's1', id: a })).body, {});
+  const saved = JSON.parse(await readFile(join(state, 'last', `${sha256('s1').slice(0, 24)}.json`), 'utf8'));
+  assert.equal(saved.checkout, workspace);
+  assert.equal(saved.path, 'a.board.json');
+  // 新目录下当作没有；回到原目录给出 A。
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: null });
+  mock.threads.s1 = workspaceOf(workspace);
+  assert.deepEqual((await post(handler, '/last', { session: 's1' })).body, { path: 'a.board.json' });
 });
 
 test('能发批注的会话：只列检出目录和文件一样的（同项目、未归档、工作目录就绪），本会话在第一个', async (t) => {

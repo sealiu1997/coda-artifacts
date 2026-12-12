@@ -70,6 +70,7 @@ html body #root {
 #ca-diagnostics button,
 #ca-deliveries button,
 #ca-gone button,
+#ca-leave button,
 #ca-reload button {
   border: 0;
   border-radius: 6px;
@@ -89,6 +90,7 @@ html body #root {
 #ca-diagnostics button:hover,
 #ca-deliveries button:hover,
 #ca-gone button:hover,
+#ca-leave button:hover,
 #ca-reload button:hover {
   background: var(--ca-hover);
 }
@@ -113,6 +115,7 @@ html body #root {
 #ca-deliveries[hidden],
 #ca-notice[hidden],
 #ca-gone[hidden],
+#ca-leave[hidden],
 #ca-reload[hidden],
 #ca-reload [hidden],
 #ca-entry[hidden],
@@ -416,15 +419,20 @@ html body #root {
   border: 1px solid var(--ca-line);
 }
 
-/* 连不上这块白板（文件不在了、模块不认这个文件）：盖在画布顶上，写明原因，给两个出路。
-   跳回入口被挡、「换一个白板」清不掉（#ca-reload）：同一个位置，盖在它上面。 */
-#ca-gone,
-#ca-reload {
+/* 栏下的几条提示盖在画布顶上，同时出现时自上而下排开，谁都不盖谁（#ca-bars）：
+   连不上这块白板（#ca-gone：文件不在了、模块不认这个文件）写明原因，给两个出路；
+   换一个白板、重新打开前的确认（#ca-leave）；跳回入口被挡、「换一个白板」清不掉（#ca-reload）。 */
+#ca-bars {
   position: fixed;
-  z-index: 998;
+  z-index: 999;
   top: calc(var(--ca-shell-height) + env(safe-area-inset-top, 0px));
   right: 0;
   left: 0;
+}
+
+#ca-gone,
+#ca-leave,
+#ca-reload {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -436,17 +444,26 @@ html body #root {
   font: var(--ca-font) / 1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
-#ca-reload {
-  z-index: 999;
+/* 换一个白板、重新打开前的确认：不是出错，文字用平常的颜色。 */
+#ca-leave {
+  color: var(--ca-fg);
+}
+
+#ca-leave .ca-leave-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 #ca-gone .ca-gone-text,
+#ca-leave .ca-leave-text,
 #ca-reload .ca-reload-text {
   flex: 1 1 200px;
   overflow-wrap: anywhere;
 }
 
 #ca-gone button,
+#ca-leave button,
 #ca-reload button {
   padding: 4px 10px;
   border: 1px solid var(--ca-line);

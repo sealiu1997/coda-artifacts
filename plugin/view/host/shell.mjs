@@ -5,6 +5,8 @@
 // 「改动没被收下」跟着编辑器：编辑器发 openartifacts:sync（同步状态，含没写完的文档数、搁置的改动），转成 editor-sync 交给 saveState。
 // 版本面板列哪些版本（本会话 / 全部）在面板里切换，不在这里。
 // 「换一个白板」：window.openartifacts 装上后换不了，所以先清掉这个会话的「上次打开」，清掉了再跳回入口地址（reload.mjs）；清不掉就不跳。
+// 「换一个白板」和「重新打开」时编辑器里还有没保存的改动（save-state.mjs 的 unsaved()），先在栏下（#ca-leave）页内确认，选「等保存完再切换」就等到保存好自动跳；
+// 栏下「重新载入」（启动停住时）不问。
 // 跳回入口被挡（约 2 秒后页面还在）：栏下写明「关掉白板视图再打开」，有 window.coda.close 时给「关掉视图」。清不掉的原因也写在这一栏。
 // 启动有一步过了上限（startup.mjs）：同一栏写明「某一步已等 N 秒还没回答」，给「重新载入」和「关掉视图」；那一步照常等，回答到了就收起。
 // 启动出错停下：同一栏写明停在哪一步、什么错，同样给两个按钮，收起画布。两种情况都自动存一份诊断（evidence.mjs，报告里 meta.auto 写明）。
@@ -63,7 +65,7 @@ function renderChecks(list, checks) {
  * - setSessions(load)：load() 取 /sessions 的回答 { sessions, listed, reason }，现在取一次，之后点开「发给」、视图重新可见时再取；
  *   栏上出现「发给」；target() 是选定的会话；
  * - slow(step)、late(step)、stop(stopped)、done()：startup.mjs 的 onSlow、onLate、onStop、onDone：写明在等哪一步或停在哪、给两个按钮，自动留证据；
- * - setDeliveries({ load, resend, labelOf })：送达状态。load() 取模块的 { threads, ask }；resend(row) 重发那一行（delivery-state.mjs 的 deliveryRows）；
+ * - setDeliveries({ load, resend, labelOf, agents })：送达状态。load() 取模块的 { threads, ask }；resend(row) 重发那一行（delivery-state.mjs 的 deliveryRows）；
  *   labelOf(thread) 是线程的标签。送达状态在事件流来了 deliveries 事件或取到快照时重新取（report），不靠发的一方另外通知；
  * - report(event)：收 db.mjs 的事件，更新保存状态、提示条、送达状态和「连不上这块白板」的提示。
  * 编辑器的 openartifacts:sync 事件自己监听（没写完的文档数、搁置的改动交给 saveState）。
@@ -86,18 +88,22 @@ export function mountShell({ trace, session }) {
   const deliveryList = deliveriesPanel.querySelector('.ca-deliveries-list');
   const gone = document.getElementById('ca-gone');
   const stuckBar = document.getElementById('ca-reload');
+  const leaveBar = document.getElementById('ca-leave');
   const entry = entryOf(location.href); // 编辑器加载前记下：重新载入就跳回这里
   shell.querySelector('.ca-name').textContent = '白板';
   notice.querySelector('[data-action="dismiss"]').addEventListener('click', () => { notice.hidden = true; });
   const save = saveState();
   let stopped = null; // 事件流不再重连的原因（db.mjs 的 gone）
   let sessions = [{ id: session, title: '当前会话', current: true }];
-  let deliveries = null; // setDeliveries 给的 { load, resend, labelOf }
+  let deliveries = null; // setDeliveries 给的 { load, resend, labelOf, agents }
   let loadSessions = null; // setSessions 给的 load
   let sessionsListed = false; // 取到过会话列表
   let remembered = Promise.resolve(); // setFile 给的「记下上次打开」
 
-  const showStatus = () => { status.textContent = stopped ? `已停止同步：${stopped}` : save.text(); };
+  const showStatus = () => {
+    status.textContent = stopped ? `已停止同步：${stopped}` : save.text();
+    reload.refresh();
+  };
   // 栏下的「连不上这块白板」：原因和两个按钮。`text` 为 null 时收起（问题解除了，且没有停止同步）。
   const showGone = (text) => {
     gone.querySelector('.ca-gone-text').textContent = text ?? '';
@@ -114,11 +120,32 @@ export function mountShell({ trace, session }) {
       button.onclick = run;
     }
   };
+  // 栏下的确认（换一个白板、重新打开前还有没保存的改动）：`state` 为 { text, choices: [{ id, label, run }] }，null 收起。
+  // 选项没变时只换文字和点击的函数，不重画按钮（正点着时重画会丢掉这一下点击）。
+  const showLeave = (state) => {
+    leaveBar.hidden = !state;
+    const box = leaveBar.querySelector('.ca-leave-choices');
+    if (!state) {
+      box.replaceChildren();
+      return;
+    }
+    leaveBar.querySelector('.ca-leave-text').textContent = state.text;
+    if (box.children.length !== state.choices.length || state.choices.some((choice, n) => box.children[n].dataset.action !== choice.id || box.children[n].textContent !== choice.label)) {
+      box.replaceChildren(...state.choices.map((choice) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.action = choice.id;
+        button.textContent = choice.label;
+        return button;
+      }));
+    }
+    state.choices.forEach((choice, n) => { box.children[n].onclick = choice.run; });
+  };
   // 跳回入口；被挡了、或「换一个白板」清不掉，就在栏下写明，有 close 时给「关掉视图」。
-  const reload = reloader({ location, entry, coda: window.coda, show: showBar });
+  const reload = reloader({ location, entry, coda: window.coda, show: showBar, ask: showLeave, unsaved: () => save.unsaved(), status: () => status.textContent });
   stuckBar.querySelector('[data-action="dismiss"]').addEventListener('click', () => { stuckBar.hidden = true; });
-  const switchTo = () => reload.switchBoard(() => remembered.then(() => call('boards/forget', { session })));
-  gone.querySelector('[data-action="reopen"]').addEventListener('click', () => reload.reopen());
+  const switchTo = () => reload.confirmSwitch(() => remembered.then(() => call('boards/forget', { session })));
+  gone.querySelector('[data-action="reopen"]').addEventListener('click', () => reload.confirmReopen());
   gone.querySelector('[data-action="switch"]').addEventListener('click', switchTo);
 
   let loading = null;
@@ -146,7 +173,7 @@ export function mountShell({ trace, session }) {
     return loading;
   }
   function renderDeliveries(answer) {
-    const rows = deliveryRows(answer, { labelOf: deliveries.labelOf, sessions });
+    const rows = deliveryRows(answer, { labelOf: deliveries.labelOf, agents: deliveries.agents?.() ?? [], sessions });
     const summary = deliverySummary(rows);
     delivery.hidden = summary === null;
     if (summary) {
@@ -412,7 +439,7 @@ export function mountShell({ trace, session }) {
         stopped = event.error?.message ?? String(event.error);
         showGone(`连不上这块白板了，已停止同步：${stopped}`);
       } else if (!stopped && (event.type === 'snapshot' || event.type === 'status')) {
-        showGone(event.problem?.code === 'missing' ? '这块白板的文件不在了。文件回来之前，改动只留在插件里，不会写进文件。' : null);
+        showGone(save.problem()?.code === 'missing' ? '这块白板的文件不在了。文件回来之前，改动只留在插件里，不会写进文件。' : null);
       }
       showStatus();
       if (event.type === 'conflict') showNotice(conflictNotice(event));

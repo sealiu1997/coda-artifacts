@@ -12,7 +12,7 @@
 //   不能只靠目录监听：macOS 上 Node（libuv）的目录监听一个进程共用一条 FSEvents 事件流，每增减一个目录监听就整条重建，
 //   重建间隙里的事件会丢，新加的监听也要过一会儿才生效；文件监听走 kqueue，没有这个问题。
 //   挂上监听、过一轮事件循环（确实生效）之后，用 stat（inode、大小、修改时间）和上次读文件时的比一次，变了才读，
-//   补上「读文件到监听生效」之间的改动；视图连接、agent 读时也这样核对一次。不轮询。
+//   补上「读文件到监听生效」之间的改动；视图打开（open）和连事件流、agent 读时也这样核对一次。不轮询。
 //   内容哈希不是上次已知的就重新载入，按文档和 base（上次与磁盘一致时的文档）三方比较：只外部改了的用外部的，只内存改了的留内存的，两边都改了以文件为准并记一条冲突。
 //   文件读不了（JSON 坏了、格式不对、被删了）时保留内存、暂停写回，推 status 事件，等它恢复。
 // - 版本（history.mjs）：改了进文件的文档的批、外部改动的合并、载入时文件和记录不一样（载入版本，身份外部）各是一个版本，
@@ -29,7 +29,8 @@ import { BufferError } from './errors.mjs';
 import { confine, fileDir, isTempOf, readMeta, registerFile, sha256, tempPathOf, writeMeta } from './files.mjs';
 import { formatOf } from './formats/index.mjs';
 import { append as appendLines } from './jsonl.mjs';
-import { CHECKPOINT_EVERY, WRITTEN, changedPaths, checkVersion, compactStateAt, readHistory, stateAt, writeSnapshot } from './history.mjs';
+import { changedPaths } from './changed-paths.mjs';
+import { CHECKPOINT_EVERY, WRITTEN, checkVersion, compactStateAt, readHistory, stateAt, writeSnapshot } from './history.mjs';
 import { blobStore, compact } from './blobs.mjs';
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -154,6 +155,7 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
       this.context = parsed.context; // 格式要原样带回文件的东西（白板：文件里的 url）
       this.diskHash = hash; // 上次载入或自己写出的内容哈希
       this.dirty = new Set(); // 内存里改了、还没写回的路径
+      this.writing = false; // 一次写回正在进行（待写的路径已挪到它的局部变量，改名成功或放弃前不算保存）
       this.problem = null; // 文件读不了或写不了时的 { code, message }
       this.epoch = randomBytes(8).toString('hex');
       this.seq = 0;
@@ -189,7 +191,7 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
     async recover(text) {
       let history;
       try {
-        history = await readHistory(state, this.id);
+        history = await readHistory(state, this.id, this.format);
       } catch {
         return this.catchUp(); // 记录读不了：照旧打开，报 log_failed
       }
@@ -268,7 +270,7 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
     // 读不了期间排着的外部改动（没有版本号）都含在这一批里。读不了就抛出。
     async ensureHistory() {
       if (this.version !== null) return;
-      const history = await readHistory(state, this.id);
+      const history = await readHistory(state, this.id, this.format);
       // 在内存里的样子上比（大字段只比哈希，不读 blob：blob 丢了也不妨碍打开）。
       const recorded = await compactStateAt(state, this.id, history.head, history);
       const current = this.persisted(this.documents);
@@ -440,7 +442,7 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
         seq: this.seq,
         documents: [...this.documents.keys()].sort().map((path) => ({ path, data: this.documents.get(path), sha256: documentHash(this.documents.get(path)) })),
         problem: this.problem,
-        saved: this.dirty.size === 0,
+        saved: this.dirty.size === 0 && !this.writing,
         version: this.version,
       };
     }
@@ -640,8 +642,10 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
       const elements = this.format.countEntities(this.documents);
       const limit = this.format.limits.entities;
       if (elements > limit) return this.setProblem({ code: 'too_many_elements', message: `有 ${elements} 个${this.format.labels.entity}，超过上限 ${limit}，暂停写回` });
+      // 写回途中进来的改动落进新的 dirty，不会被这次写回清掉；改名成功（或放弃）之前 writing 为真，快照不报已保存。
       const pending = this.dirty;
       this.dirty = new Set();
+      this.writing = true;
       const temp = tempPathOf(this.absolute);
       let text;
       let written;
@@ -653,16 +657,18 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
         // 改名前再看一眼（路径照样核对）：外部先改了就不覆盖，先合并（合并完还有没写回的改动会再排一次写回）。
         const current = await this.readDisk();
         if (current === null || sha256(current) !== this.diskHash) {
-          await rm(temp, { force: true });
+          await rm(temp, { force: true }).catch(() => {}); // 清理失败不能挡住后面的恢复和合并
           for (const path of pending) this.dirty.add(path);
           return this.reconcile(current);
         }
         await rename(temp, this.absolute);
       } catch (error) {
-        await rm(temp, { force: true });
+        await rm(temp, { force: true }).catch(() => {}); // 清理失败不能盖掉原来的写回错误，也不能跳过下面的恢复和上报
         for (const path of pending) this.dirty.add(path);
         this.setProblem(problemOf(error, 'write_failed'));
         return;
+      } finally {
+        this.writing = false;
       }
       this.diskHash = sha256(text);
       this.seenKey = written;
@@ -754,7 +760,7 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
 
     /**
      * 恢复到版本 `version`：和现在不一样的文档（给了 `paths` 就只看这些）作为一批改动写进来，记为调用者，行上带 restoredFrom。
-     * 给了 `current`（调用者看到的最新版本）而白板之后又变过，就以 conflict 拒绝。核对、算差异、写入在队里一次做完；
+     * 给了 `current`（调用者看到的最新版本）而文件之后又变过，就以 conflict 拒绝。核对、算差异、写入在队里一次做完；
      * 核对前先以磁盘为准合并外部改动（syncDisk）。
      */
     restore({ version, current, paths, actor, session = null }) {
@@ -769,11 +775,15 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
         } catch (error) {
           throw new BufferError('log_failed', `版本记录读不了：${error.message}`);
         }
-        // 还有没记上的外部改动：白板已经不是记录里最新的那一版了。
-        if (current !== undefined && (current !== this.version || this.unlogged.length > 0)) {
-          throw new BufferError('conflict', `白板在版本 ${current} 之后又变过，现在是版本 ${this.version}${this.unlogged.length > 0 ? '（还有没记上的外部改动）' : ''}，没有恢复`, { current: this.version });
+        if (current !== undefined) {
+          // 还有没记上的外部改动：版本号停在旧值，agent 带哪个 current 都对不上，按 conflict 让它「带新的 current 再试」只会一直冲突。
+          // 先补记一次；还记不进去就报 log_failed（和写入一样）。
+          await this.retryLog();
+          if (this.problem?.code === 'log_failed') this.setProblem(this.logProblem());
+          if (this.unlogged.length > 0) throw new BufferError('log_failed', `有 ${this.unlogged.length} 条外部改动或冲突还没记进 ops.jsonl，没有恢复`);
+          if (current !== this.version) throw new BufferError('conflict', `${this.format.labels.file}在版本 ${current} 之后又变过，现在是版本 ${this.version}，没有恢复`, { current: this.version });
         }
-        const history = await readHistory(state, this.id);
+        const history = await readHistory(state, this.id, this.format);
         checkVersion(history, version);
         const target = await stateAt(state, this.id, version, history);
         const now = this.persisted(this.documents);
@@ -843,10 +853,14 @@ export function createBuffer({ coda, state, writeDelayMs = 300, idleMs = 10 * 60
   }
 
   return {
-    /** 校验、登记并载入一个文件，回答它的登记信息（见 files.mjs）。 */
-    open: live(async ({ session, path }) => {
-      const meta = await registerFile(coda, state, { session, path });
+    /**
+     * 校验、登记并载入一个文件（`only`：只收这个格式，见 registerFile），回答它的登记信息（见 files.mjs）。已经在内存里的文件先用 stat 核对一次（监听的通知万一丢了，这里补上；没变不读文件）：
+     * 视图启动是 /open 再 /snapshot，这样第一份快照是核对并合并外部改动之后的内容（内存里没有冲突的改动还在）。/snapshot 本身每次请求都要，不在每次读时核对。
+     */
+    open: live(async ({ session, path, only }) => {
+      const meta = await registerFile(coda, state, { session, path, only });
       const one = await board(meta.id);
+      await one.enqueue(() => one.verifyDisk());
       return { ...one.meta, hash: one.diskHash };
     }),
     /** `checkDisk`：先用 stat 核对一次文件（agent 读时用：监听的通知万一丢了，这里补上；没变不读文件）。 */

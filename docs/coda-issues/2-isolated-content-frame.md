@@ -48,3 +48,17 @@ Coda Artifacts 白板之后的产物（原型图、网页应用、带图表的 H
 2. 客体框内调用 `top.postMessage({codaView:'call', ...})` 无效，发起网络请求被拦。
 3. 视图与客体框之间 `postMessage` 双向可达。
 4. Mac 与 iPhone 行为一致。
+
+## 状态（2026-12-12）
+
+已提：[#632](https://github.com/coda-console/coda-plugins/issues/632)，正文不变。优先级比提出时低：静态的 Markdown 和 HTML 预览先用「净化之后放进视图里的 Shadow DOM」做，不依赖它；只有要跑脚本的 HTML（网页应用、交互原型）才需要。
+
+已发的评论（2026-12-12）：
+
+> 补充（2026-12-12）：优先级有变化，正文的要求不变。
+>
+> 静态的 Markdown 和 HTML 预览，我们会先用「净化之后放进视图里的 Shadow DOM」来做，不依赖这个能力。隔离内容框只在「要跑脚本的 HTML」（网页应用、交互原型）时才需要，所以优先级比提出时低。
+>
+> Mac 和 iPhone 上嵌 sandbox 子框的试验还没做，结果之后补在评论里。
+
+还没补：Mac 和 iPhone 上嵌 `sandbox` 子框（`srcdoc`、`blob:`、`data:`）的试验结果，见 [plan.md](../plan.md) 的步 2。

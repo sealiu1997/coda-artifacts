@@ -1,0 +1,10 @@
+{
+  "id": "543de1cd525fc586b5c8dd90",
+  "project": {
+    "id": "project-1",
+    "name": "示例项目"
+  },
+  "checkout": "<WORKSPACE>",
+  "path": "board.board.json",
+  "hash": "0248cdee9b60f7e9311617dfbc8edbc2c020fb513cc0c21a1f710bd9fc4be661"
+}

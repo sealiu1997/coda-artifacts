@@ -1,9 +1,10 @@
 // 视图入口和外壳用的服务（coda.serve 的 boards 服务，视图里是 coda-view://service/boards/…），见 docs/module-api.md 第 9 节：
 //   POST /list      { session } → { boards: [{ path }] }   会话工作目录里的 .board.json，路径相对工作目录
 //   POST /sample    { session } → { path }                在工作目录下写一份示例白板 sample.board.json（已有就不覆盖）
-//   POST /last      { session } → { path }                这个会话上次打开的白板（相对工作目录），没有为 null
-//   POST /remember  { session, path } → {}                记下这个会话上次打开的白板
+//   POST /last      { session } → { path }                这个会话上次打开的白板（相对工作目录），没有为 null；会话现在的工作目录和记下时不一样、记录里没有工作目录（0.1.2 之前的）也是 null
+//   POST /remember  { session, id } → {}                  记下这个会话上次打开的白板：id 是 /open 回答的文件编号，目录和路径取这个编号登记的，不再查会话现在的工作目录；没给或没登记过报错
 //   POST /forget    { session } → {}                      清掉这个会话上次打开的白板
+//   这三个按同一个会话分别排队，一个接一个按到达的先后执行（不同会话互不等）。
 //   POST /sessions  { session, id } → { sessions, listed, reason? }   检出目录和文件 id 一样的会话（批注发给谁）
 // 打开、读写仍走 files 服务的 /open，由它按缓冲层的规则校验和登记。
 import { copyFile, constants, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises';
@@ -70,6 +71,15 @@ export async function sessionsOf(coda, { session, meta }) {
 export function boardsHandler(coda, sample, state) {
   // 会话编号来自请求体，散列后作文件名。
   const lastPath = (session) => join(state, 'last', `${sha256(session).slice(0, 24)}.json`);
+  // 同一个会话的 last、remember、forget 排队：慢的 remember 不会在后到的 forget 清掉记录之后又把它写回去。
+  const tails = new Map();
+  const inOrder = (session, run) => {
+    const result = (tails.get(session) ?? Promise.resolve()).then(run);
+    const tail = result.catch(() => {});
+    tails.set(session, tail);
+    tail.then(() => tails.get(session) === tail && tails.delete(session));
+    return result;
+  };
   const routes = {
     async '/list'(_, checkout) {
       return { boards: await listBoards(checkout) };
@@ -82,20 +92,27 @@ export function boardsHandler(coda, sample, state) {
       }
       return { path: SAMPLE_NAME };
     },
-    async '/last'({ session }) {
+    // 记录里的 checkout 是记下时的工作目录：和会话现在的不一样（会话换了目录）就当没有；没有这个字段的（0.1.2 之前的）也当没有。
+    '/last': ({ session }) => inOrder(session, async () => {
       const saved = await readFile(lastPath(session), 'utf8').then(JSON.parse, () => null);
-      return { path: saved?.session === session && typeof saved.path === 'string' ? saved.path : null };
+      if (saved?.session !== session || typeof saved.path !== 'string' || typeof saved.checkout !== 'string') return { path: null };
+      if (saved.checkout !== (await workspaceOf(coda, session)).checkout) return { path: null };
+      return { path: saved.path };
+    }),
+    // 目录和路径取 id 登记的（打开成功的那个文件），和 /remember 到达时会话的工作目录无关；到达就入队（登记信息在队里读），按先后落盘。
+    '/remember': async ({ session, id }) => {
+      if (typeof id !== 'string' || !id) throw new BufferError('invalid', '要给出文件编号');
+      return inOrder(session, async () => {
+        const { checkout, path } = await readMeta(state, id);
+        await mkdir(join(state, 'last'), { recursive: true });
+        await writeAtomic(lastPath(session), JSON.stringify({ session, path, checkout, at: new Date().toISOString() }) + '\n');
+        return {};
+      });
     },
-    async '/remember'({ session, path }) {
-      if (typeof path !== 'string' || !path) throw new BufferError('invalid', '要给出文件路径');
-      await mkdir(join(state, 'last'), { recursive: true });
-      await writeAtomic(lastPath(session), JSON.stringify({ session, path, at: new Date().toISOString() }) + '\n');
-      return {};
-    },
-    async '/forget'({ session }) {
+    '/forget': ({ session }) => inOrder(session, async () => {
       await rm(lastPath(session), { force: true });
       return {};
-    },
+    }),
     async '/sessions'({ session, id }) {
       return sessionsOf(coda, { session, meta: await readMeta(state, id) });
     },

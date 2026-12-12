@@ -1,13 +1,14 @@
 // agent 工具：两个协议的操作和流（清单 contributes.protocols），会话里叫 <命名空间>_<协议短名>_<操作或流>。见 docs/module-api.md 第 11 节。
-// - coda-artifacts/board@1（白板，coda-artifacts_board_*）：读写白板（read、write）和读的流 image（取图片原图），按白板格式。
+// - coda-artifacts/board@1（白板，coda-artifacts_board_*）：读写白板（read、write）和读的流 image（取图片原图），按白板格式；
+//   对不是白板的文件（别的已登记格式，链接指到的真实文件也算）报 not_board，不登记、不载入。
 // - coda-artifacts/artifact@1（批注与版本，coda-artifacts_artifact_*）：批注线程（threads、thread、reply、resolve）和版本（versions、version、compare、restore），
-//   与文件格式无关，以后的文档、表格等也用它。入参、结果和白板的一样。
+//   对任何已登记的格式都能用：和格式有关的部分（版本列表上的摘要、读某一版、两版比较的内容、恢复的文案）由文件的格式适配器给。
 // - 文件用相对「调用工具的会话」工作目录的路径指定，经 buffer.open 按和 /open 相同的规则核对、登记、载入。
 //   调用的会话取 ctx.caller.parent（Coda 填的直接调用方，kind 为 coda/thread@1）；没有就拒绝（no_session），不接受参数里自报的会话。
 // - 改白板经缓冲层，记为 agent 和它的会话。每条写都带 ifMatch：没给的按 null（必须不存在）。所以改、删已有文档必须带读到的 hash，
 //   agent 盖不掉它没看过的改动；对不上时不写，把现在的版本交回去（written: false、conflicts）。
 // - 图片：交给 agent 的元素内容里（read 的 full、write 冲突的 current、version 的 full、compare 在两版交给 agent 的样子上比），
-//   data URL 形式的 src 换成摘要 { mime, bytes, sha256 }（board-elements.mjs），一张图不会撑爆工具结果；
+//   data URL 形式的 src 换成摘要 { mime, bytes, sha256 }（formats/board-elements.mjs），一张图不会撑爆工具结果；
 //   原图经读的流 image 取（会话把应答体写进自己的临时目录，交回路径）。只认图片元素，别的类型多带的 src 不动。
 //   把摘要当 src 写回（这批套到现在的文档上之后是图片元素、src 不是 OA 收的图片）以 invalid 拒绝。
 // - 批注：列线程、读一个、以 agent 身份回复（agent 状态变成 replied）、标记已处理。改动经缓冲层的事件流实时推给打开的视图。
@@ -16,12 +17,15 @@
 // 工具需要一条记录作对象（target）：activate 时给每个协议登记恰好一条记录（「白板」「批注与版本」），会话调用时省略 target 就是本机这一条。
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { decodeDataUrl, elementForAgent, elementSummary as summary, isImageSource, normalizedElement, oneLine, orderedIds } from './board-elements.mjs';
 import { AGENT } from './comments.mjs';
 import { mergePatch } from './buffer.mjs';
 import { BufferError } from './errors.mjs';
 import { readMeta, registeredFile, workspaceOf } from './files.mjs';
-import { checkVersion, compareStates, groupVersions, readHistory, stateAt } from './history.mjs';
+import { boardFormat } from './formats/board.mjs';
+import { decodeDataUrl, elementForAgent, elementSummary as summary, isImageSource, orderedIds } from './formats/board-elements.mjs';
+import { formatOf } from './formats/index.mjs';
+import { checkVersion, groupVersions, readHistory, stateAt } from './history.mjs';
+import { oneLine } from './text.mjs';
 
 export const BOARD_KIND = 'coda-artifacts/board@1';
 export const ARTIFACT_KIND = 'coda-artifacts/artifact@1';
@@ -46,21 +50,17 @@ function checkImageWrites(writes, documents) {
   }
 }
 
-/** 一版白板交给 agent 看的样子（元素经 elementForAgent，图片的 data URL 换成摘要）。compare 在它上面比，两版 src 的前后值就是摘要。 */
-const forAgent = (documents) => new Map([...documents].map(([path, data]) => [path, path.startsWith('elements/') ? elementForAgent(data) : data]));
-
-/** 列表上的一条版本（history.mjs 的 groupVersions）给 agent 看的样子。 */
-const versionLine = (group, session) => ({
-  version: group.version,
-  from: group.from,
-  first: group.first,
-  at: group.at,
-  actor: group.actor,
-  session: group.session,
-  mine: group.session === session,
-  ...(group.restoredFrom ? { restoredFrom: group.restoredFrom } : {}),
-  elements: group.elements,
-  meta: group.meta,
+/** 列表上的一条版本（history.mjs 的 groupVersions）给 agent 看的样子：通用的字段加格式适配器的摘要（summary，白板是 elements、meta），不带 changes。 */
+const versionLine = ({ version, from, first, at, actor, session: by, restoredFrom, changes, ...summary }, session) => ({
+  version,
+  from,
+  first,
+  at,
+  actor,
+  session: by,
+  mine: by === session,
+  ...(restoredFrom ? { restoredFrom } : {}),
+  ...summary,
 });
 
 function threadSummary(thread) {
@@ -86,6 +86,8 @@ export async function registerTools(coda, { buffer, comments }) {
     return parent.id;
   };
   const fileOf = async (input, session) => buffer.open({ session, path: input.file });
+  // board@1 只收白板：按给的路径和解开链接后的真实路径认格式，别的格式报 not_board，不登记、不载入，状态不动。
+  const boardFileOf = async (input, session) => buffer.open({ session, path: input.file, only: boardFormat });
   // 只读的版本操作：凭登记信息找文件，不要求文件还在（规则同不给文件时的 versions）。
   const recordedFile = (input, session) => registeredFile(coda, state, { session, path: input.file });
   const state = coda.plugin.state;
@@ -98,7 +100,7 @@ export async function registerTools(coda, { buffer, comments }) {
   // 白板的读写（coda-artifacts/board@1）。
   const board = {
     async read(input, session) {
-      const meta = await fileOf(input, session);
+      const meta = await boardFileOf(input, session);
       // 先用 stat 核对一次文件：监听的通知万一丢了，agent 也不会读到旧内容。
       const { documents, problem } = await buffer.snapshot(meta.id, { checkDisk: true });
       const docs = new Map(documents.map((doc) => [doc.path, doc]));
@@ -121,7 +123,7 @@ export async function registerTools(coda, { buffer, comments }) {
       };
     },
     async write(input, session) {
-      const meta = await fileOf(input, session);
+      const meta = await boardFileOf(input, session);
       // 只让 agent 写进文件的文档（read 也只给这些的 hash）；board/inks、board/timer 等只在内存里的不开放。
       const other = input.writes.find((write) => write.path !== 'board/meta' && !String(write.path).startsWith('elements/'));
       if (other) throw new BufferError('invalid', `只能写 elements/<id> 和 board/meta：${other.path}`);
@@ -143,7 +145,7 @@ export async function registerTools(coda, { buffer, comments }) {
     },
   };
 
-  // 批注与版本（coda-artifacts/artifact@1），与文件格式无关。
+  // 批注与版本（coda-artifacts/artifact@1），对任何已登记的格式都能用。
   const artifact = {
     async threads(input, session) {
       const meta = await fileOf(input, session);
@@ -176,7 +178,12 @@ export async function registerTools(coda, { buffer, comments }) {
       for (const id of await readdir(join(state, 'files')).catch(() => [])) {
         const meta = await readMeta(state, id).catch(() => null);
         if (meta?.checkout !== checkout) continue;
-        const history = await readHistory(state, id);
+        // 一个文件的记录读不了，不让整个列表失败：跳过它，别的文件照常列出。
+        const history = await readHistory(state, id).catch((error) => {
+          console.warn(`版本记录读不了，列出全部文件的版本时跳过 ${id}（${meta.path}）：${error.message}`);
+          return null;
+        });
+        if (history === null) continue;
         const groups = groupVersions(history).filter((group) => group.session === session);
         if (groups.length > 0) files.push({ file: meta.path, current: history.head, versions: groups.map((group) => versionLine(group, session)) });
       }
@@ -184,34 +191,22 @@ export async function registerTools(coda, { buffer, comments }) {
     },
     async version(input, session) {
       const meta = await recordedFile(input, session);
-      const documents = await versionOf(meta.id, input.version, await readHistory(state, meta.id));
-      const data = (path) => documents.get(path);
-      const ids = orderedIds([...documents.keys()], data);
-      if (input.full) return { file: meta.path, version: input.version, meta: data('board/meta') ?? null, elements: ids.map((id) => ({ id, data: elementForAgent(data(`elements/${id}`)) })) };
-      return { file: meta.path, version: input.version, title: data('board/meta')?.title ?? '', elements: ids.map((id) => summary(id, data(`elements/${id}`))) };
+      const history = await readHistory(state, meta.id);
+      const documents = await versionOf(meta.id, input.version, history);
+      return { file: meta.path, version: input.version, ...history.format.versionForAgent(documents, { full: input.full }) };
     },
     async compare(input, session) {
       const meta = await recordedFile(input, session);
       const history = await readHistory(state, meta.id);
       const before = await versionOf(meta.id, input.from, history);
       const after = await versionOf(meta.id, input.to, history);
-      const { added, removed, changed, meta: board } = compareStates(forAgent(before), forAgent(after));
-      const brief = (documents) => (id) => summary(id, documents.get(`elements/${id}`));
-      return {
-        file: meta.path,
-        from: input.from,
-        to: input.to,
-        added: added.map(brief(after)),
-        removed: removed.map(brief(before)),
-        changed: changed.map(({ id, fields }) => ({ id, type: normalizedElement(id, after.get(`elements/${id}`)).type, fields })),
-        meta: board,
-      };
+      return { file: meta.path, from: input.from, to: input.to, ...history.format.compareForAgent(before, after) };
     },
     async restore(input, session) {
       const meta = await fileOf(input, session);
       try {
         const { version, changed } = await buffer.restore(meta.id, { version: input.version, current: input.current, actor: 'agent', session });
-        if (version === null) return { restored: false, version: null, message: `白板已经和版本 ${input.version} 一样，没有写` };
+        if (version === null) return { restored: false, version: null, message: `${formatOf(meta.path).labels.file}已经和版本 ${input.version} 一样，没有写` };
         return { restored: true, version, changed };
       } catch (error) {
         if (error.code !== 'conflict') throw error;
@@ -237,7 +232,7 @@ export async function registerTools(coda, { buffer, comments }) {
   // 错误在第一个字节之前用 coda.error 抛（会话看到错误码和说明）；回 4xx 的 Response 会话只看到「HTTP 状态」。
   disposables.push(await coda.stream(BOARD_KIND, 'image', (request, ctx) => guarded(ctx, async (session) => {
     const { file, id } = ctx.input;
-    const meta = await fileOf({ file }, session);
+    const meta = await boardFileOf({ file }, session);
     const { documents } = await buffer.snapshot(meta.id, { checkDisk: true });
     const data = documents.find((doc) => doc.path === `elements/${id}`)?.data;
     if (!data) throw new BufferError('not_found', `没有这个元素：${id}`);

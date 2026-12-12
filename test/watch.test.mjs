@@ -8,7 +8,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createBuffer } from '../plugin/lib/buffer.mjs';
-import { setup, sleep, tempDir, waitFor } from './support/mock-coda.mjs';
+import { filesHandler } from '../plugin/lib/service.mjs';
+import { readEvents, readOps, request, setup, sleep, tempDir, waitFor } from './support/mock-coda.mjs';
 
 const FAST = { writeDelayMs: 40, idleMs: 60_000, heartbeatMs: 60_000, watchDelayMs: 20 };
 const ROUNDS = 20;
@@ -170,4 +171,46 @@ test('同目录别的文件持续有事件时，外部改动仍在时限内同�
   }
   await buffer.flush(id); // 排在到点的那次核对后面
   assert.ok(sawExternal(events, '别的文件吵着时改'), '事件还在不停地来，第一次排定的核对已经按时做了');
+});
+
+// 监听的通知丢了（不靠真实的文件事件：换掉 fs.watch，文件监听、目录监听都不报任何事件），文件已在内存里：
+// 视图启动（/open 再 /snapshot）拿到的得是磁盘上的新内容，外部改动照常记成一个版本；用旧快照的位置连事件流，连上时的核对也会补发。
+async function silentWatch(t) {
+  const real = fs.watch;
+  fs.watch = () => Object.assign(new EventEmitter(), { close() {} });
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.watch = real;
+    syncBuiltinESMExports();
+  });
+  const env = await setup();
+  const buffer = createBuffer({ coda: env.mock.coda, state: env.state, ...FAST });
+  t.after(() => buffer.close());
+  const handler = filesHandler(buffer);
+  const { id } = await buffer.open({ session: 's1', path: 'board.board.json' });
+  const text = (snapshot) => snapshot.documents.find((doc) => doc.path === 'elements/e3').data.text;
+  return { ...env, buffer, handler, id, text };
+}
+
+test('监听的通知丢了：视图重新打开（/open 再 /snapshot）拿到磁盘上的新内容，外部改动记成一个版本', async (t) => {
+  const { file, handler, id, state, text } = await silentWatch(t);
+  const before = (await (await request(handler, 'GET', `/files/${id}/snapshot`)).json());
+  await editExternally(file, '通知丢了之后的外部改动', true);
+  assert.notEqual(text(before), '通知丢了之后的外部改动');
+  const opened = await request(handler, 'POST', '/open', { session: 's1', path: 'board.board.json' });
+  assert.equal(opened.status, 200);
+  const after = await (await request(handler, 'GET', `/files/${id}/snapshot`)).json();
+  assert.equal(text(after), '通知丢了之后的外部改动');
+  const external = (await readOps(state, id)).filter((line) => line.actor === 'external');
+  assert.equal(external.length, 1);
+});
+
+test('监听的通知丢了：用旧快照的位置连事件流，连上时的核对把外部改动补发过来', async (t) => {
+  const { file, handler, id } = await silentWatch(t);
+  const stale = await (await request(handler, 'GET', `/files/${id}/snapshot`)).json();
+  await editExternally(file, '重连前的外部改动', true);
+  const controller = new AbortController();
+  const stream = readEvents(await request(handler, 'GET', `/files/${id}/events?since=${stale.seq}&epoch=${stale.epoch}`, undefined, { signal: controller.signal }), controller);
+  t.after(() => stream.close());
+  await waitFor(() => sawExternal(stream.events, '重连前的外部改动'), '补发的外部改动');
 });

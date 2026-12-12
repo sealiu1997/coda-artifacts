@@ -1,0 +1,19 @@
+{
+  "generated": {
+    "commit": "88c12c55d371713757c191fd8be4256eb7d4ba01",
+    "pluginVersion": "0.1.2",
+    "fileId": "543de1cd525fc586b5c8dd90",
+    "head": 57
+  },
+  "files": {
+    "state/files/543de1cd525fc586b5c8dd90/blobs/84444462ffe3a422274f3643c30ee7d1b80e817ab13bf93e7a9e8b22b12383c0": "84444462ffe3a422274f3643c30ee7d1b80e817ab13bf93e7a9e8b22b12383c0",
+    "state/files/543de1cd525fc586b5c8dd90/comments.json": "79dd514303e50b4385088a052e97f825f364895b5cbfeedd2d07402dbb1fd092",
+    "state/files/543de1cd525fc586b5c8dd90/deliveries.jsonl": "cedea086034be44783afb627908a006b2eb87fbd7c8e0b4cbcde3bb574bf79e8",
+    "state/files/543de1cd525fc586b5c8dd90/meta.json": "ca84efcb6fde516cf33c9ee86389de1ab5e4cd1cb2378a5c7d6d23cd68480313",
+    "state/files/543de1cd525fc586b5c8dd90/ops.jsonl": "750cbc63fb7ebbebb78a4d36f88f0e0cd3af4249e9a6eed81b7e5f6c30435ac4",
+    "state/files/543de1cd525fc586b5c8dd90/snapshots/50.json": "778c9f5d074da4370b488c404f8051d25350a4734696d69eb78ac42a8cad4534",
+    "state/last/ad328846aa18b32a33581637.json": "f96a4884a7c7357b124f1bde180b26e49668134392afa50849efff732594e861",
+    "state/last/e8bc163c82eee18733288c7d.json": "fa9b36251c0c40410615a33d98eee0d61d6a4834cd30fe897867097c8b14a941",
+    "workspace/board.board.json": "0248cdee9b60f7e9311617dfbc8edbc2c020fb513cc0c21a1f710bd9fc4be661"
+  }
+}

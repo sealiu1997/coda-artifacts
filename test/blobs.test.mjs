@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { BLOB_BYTES, blobStore, decode } from '../plugin/lib/blobs.mjs';
+import { BLOB_BYTES, BlobRef, blobStore, decode } from '../plugin/lib/blobs.mjs';
 import { createBuffer } from '../plugin/lib/buffer.mjs';
 import { sha256 } from '../plugin/lib/files.mjs';
 import { compactStateAt, groupVersions, readHistory, stateAt, writeSnapshot } from '../plugin/lib/history.mjs';
@@ -131,4 +131,54 @@ test('含孤立代理码元的大字符串不进 blob：照旧内联在行里，
   assert.deepEqual(await listBlobs(blobs), []);
   const history = await readHistory(state, id);
   assert.equal((await stateAt(state, id, history.head, history)).get('elements/odd').html, html);
+});
+
+test('/history/diff 只取这一个路径的文档、只解它自己用到的 blob：别的元素的图读不了，比较文字元素照常；比较图片本身才读它的 blob', async (t) => {
+  const env = await setup();
+  const { buffer, id, blobs } = await start(t, env);
+  const unique = `data:image/png;base64,${'R0lGODlh'.repeat(1001)}`;
+  await buffer.write(id, [{ op: 'set', path: 'elements/img', data: image(unique), ifMatch: null }], { actor: 'agent', session: 's1' }); // 版本 2
+  await buffer.write(id, [{ op: 'update', path: 'elements/e3', patch: { text: '改过的' } }], { actor: 'agent', session: 's1' }); // 版本 3
+  const [hash] = await listBlobs(blobs);
+  await rm(join(blobs, hash));
+  const handler = filesHandler(buffer, null, env.state);
+  const diff = (version, path) => request(handler, 'POST', `/files/${id}/history/diff`, { version, path });
+  const text = await diff(3, 'elements/e3');
+  assert.equal(text.status, 200);
+  const answer = await text.json();
+  assert.deepEqual([answer.path, answer.op, answer.before.text, answer.after.text], ['elements/e3', 'edited', '文件', '改过的']);
+  const added = await diff(2, 'elements/img');
+  assert.deepEqual([added.status, (await added.json()).error.code], [422, 'bad_file']);
+});
+
+test('解开过的 blob 留在内存里有总字节上限：超了从最久没用的开始丢，用到的挪到最后；单个就超过上限的不留', async (t) => {
+  const { id, state, blobs } = await start(t);
+  const store = blobStore(state, id);
+  const MiB = 1024 * 1024;
+  const make = async (label, bytes) => {
+    const text = `${label}-${Math.random()}`.padEnd(bytes, 'x'); // 各用例、各次运行内容都不同（缓存在进程里按哈希共用）
+    await store.encode({ text }); // 先落盘
+    return { hash: sha256(text), text };
+  };
+  const all = await Promise.all(['a', 'b', 'c', 'd'].map((label) => make(label, 2.5 * MiB)));
+  const big = await make('big', 9 * MiB);
+  const ref = ({ hash }) => new BlobRef(hash);
+  const cached = async (blob) => { // 删掉盘上的文件再读：读得到就是在内存里
+    await rm(join(blobs, blob.hash));
+    try {
+      return (await store.resolve(ref(blob))) === blob.text;
+    } catch (error) {
+      assert.equal(error.code, 'bad_file');
+      return false;
+    } finally {
+      await store.encode({ text: blob.text }); // 放回盘上
+    }
+  };
+  const [a, b, c, d] = all;
+  for (const blob of [a, b, c]) await store.resolve(ref(blob)); // 7.5 MiB
+  await store.resolve(ref(a)); // 用到 a：最久没用的变成 b
+  await store.resolve(ref(d)); // 10 MiB：丢 b
+  await store.resolve(ref(big));
+  assert.deepEqual([await cached(b), await cached(big)], [false, false], 'b 最久没用被丢；超过上限的不留');
+  assert.deepEqual([await cached(a), await cached(c), await cached(d)], [true, true, true]);
 });

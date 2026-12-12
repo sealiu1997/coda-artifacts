@@ -14,7 +14,7 @@
 import { documentHash } from './buffer.mjs';
 import { BufferError, ERRORS } from './errors.mjs';
 import { readMeta } from './files.mjs';
-import { checkVersion, groupOf, groupVersions, readHistory, stateAt } from './history.mjs';
+import { checkVersion, documentAt, groupOf, groupVersions, readHistory, stateAt } from './history.mjs';
 
 export const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
@@ -137,8 +137,8 @@ async function history(buffer, state, id, request, rest) {
     const { version, path } = await readBody(request);
     checkVersion(log, version);
     const from = groupOf(log, version)?.from ?? version;
-    const before = (await stateAt(state, id, from - 1, log)).get(path) ?? null;
-    const after = (await stateAt(state, id, version, log)).get(path) ?? null;
+    const before = await documentAt(state, id, from - 1, path, log);
+    const after = await documentAt(state, id, version, path, log);
     return { path, op: before === null ? 'added' : after === null ? 'deleted' : 'edited', before, after };
   }
   throw new BufferError('not_found', '没有这个地址');

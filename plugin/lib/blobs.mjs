@@ -8,7 +8,7 @@
 // - 内存里的样子（compact）：版本记录读出来后，大字符串换成 BlobRef（只认哈希；旧格式的行另带原文，不进比较）。
 //   列表、比较、算差异都在这种样子上做，不用读 blob；同样的内容哈希相同，比较结果和比原文一样。
 // - 要真正的内容时（读一版、恢复）用 resolve 解开：读 blob、核对哈希。blob 不在或内容对不上就抛 bad_file，写明是哪个 blob；
-//   只有用到它的那一版读不了，别的版本和列表照常。
+//   只有用到它的那一版读不了，别的版本和列表照常。解开过的内容留在内存里，条数和总字节都有上限（单个就超过字节上限的不留）。
 // - 不回收：不再被任何行、快照引用的 blob 留在盘上。
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -19,7 +19,9 @@ import { fileDir, sha256, writeAtomic } from './files.mjs';
 export const BLOB_BYTES = 4096;
 const HASH = /^[0-9a-f]{64}$/;
 const KEEP_RESOLVED = 32; // 解开过的 blob 留在内存里几个（同一张图常在好几版里）
-const resolved = new Map(); // sha256 → 内容（内容按哈希定，各文件共用）
+const KEEP_RESOLVED_BYTES = 8 * 1024 * 1024; // 留在内存里的总字节（UTF-8）：图片一张可能几 MB，只按条数留会占掉几十 MB
+const resolved = new Map(); // sha256 → { content, bytes }（内容按哈希定，各文件共用），按最近用到的先后排，最久没用的在最前
+let resolvedBytes = 0;
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof BlobRef);
 // 不是合法 UTF-16 的（含孤立代理码元）不进 blob：存成 UTF-8 文件会变样，留在行里由 JSON 转义原样保存。
@@ -68,6 +70,22 @@ export function decode(value) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decode(item)]));
 }
 
+// 留下刚解开的 blob；超过条数或总字节上限就从最久没用的开始丢。单个就超过字节上限的不留。
+function keep(hash, content) {
+  const bytes = Buffer.byteLength(content);
+  if (bytes > KEEP_RESOLVED_BYTES) return;
+  const same = resolved.get(hash); // 同一个 blob 并发读了两次：只算一份
+  if (same) resolvedBytes -= same.bytes;
+  resolved.delete(hash);
+  resolved.set(hash, { content, bytes });
+  resolvedBytes += bytes;
+  while (resolved.size > KEEP_RESOLVED || resolvedBytes > KEEP_RESOLVED_BYTES) {
+    const [oldest, dropped] = resolved.entries().next().value;
+    resolved.delete(oldest);
+    resolvedBytes -= dropped.bytes;
+  }
+}
+
 /**
  * 文件 `id` 的 blob 仓库：encode(value) 把要引用的 blob 写完再回答落盘的值；resolve(value) 解开 BlobRef。
  * 每个文件编号一份，进程里共用（解开过的留在内存里）。
@@ -86,13 +104,17 @@ export function blobStore(state, id) {
 
   async function text(ref) {
     if (ref.text !== undefined) return ref.text;
-    if (resolved.has(ref.hash)) return resolved.get(ref.hash);
+    const cached = resolved.get(ref.hash);
+    if (cached) {
+      resolved.delete(ref.hash); // 刚用过：挪到最后
+      resolved.set(ref.hash, cached);
+      return cached.content;
+    }
     const content = await readFile(pathOf(ref.hash), 'utf8').catch((error) => {
       throw new BufferError('bad_file', `版本记录引用的大字段 blobs/${ref.hash} ${error.code === 'ENOENT' ? '不在了' : `读不了：${error.message}`}`);
     });
     if (sha256(content) !== ref.hash) throw new BufferError('bad_file', `版本记录引用的大字段 blobs/${ref.hash} 内容对不上它的哈希`);
-    resolved.set(ref.hash, content);
-    if (resolved.size > KEEP_RESOLVED) resolved.delete(resolved.keys().next().value);
+    keep(ref.hash, content);
     return content;
   }
 

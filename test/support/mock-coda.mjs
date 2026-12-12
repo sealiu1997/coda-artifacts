@@ -97,10 +97,10 @@ export function request(handler, method, path, body, { signal = new AbortControl
   return handler(new Request(`http://service${path}`, init), { caller: { local: true }, signal });
 }
 
-/** 读一条按行 JSON 的事件流：events 是收到的事件（不含 ping，pings 另计），types 是按顺序的全部事件类型（含 ping），close 断开。 */
+/** 读一条按行 JSON 的事件流：events 是收到的事件（不含 ping，pings 另计），types 是按顺序的全部事件类型（含 ping），raw 是按顺序的全部事件对象（含 ping），close 断开。 */
 export function readEvents(response, controller) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const stream = { events: [], pings: 0, types: [], ended: false };
+  const stream = { events: [], pings: 0, types: [], raw: [], ended: false };
   (async () => {
     let rest = '';
     try {
@@ -113,6 +113,7 @@ export function readEvents(response, controller) {
         for (const line of lines) {
           const event = JSON.parse(line);
           stream.types.push(event.type);
+          stream.raw.push(event);
           if (event.type === 'ping') stream.pings += 1;
           else stream.events.push(event);
         }

@@ -1,0 +1,143 @@
+{
+  "rev": 16,
+  "threads": [
+    {
+      "id": "t-2f2e2cb23662",
+      "anchor": "#wb-e3 > wx50005000:nth-of-type(1)",
+      "label": "Shape \"e3\"",
+      "detail": "白板上的数据库形状",
+      "location": {
+        "x": 40,
+        "y": 170,
+        "ids": [
+          "e3"
+        ]
+      },
+      "status": "resolved",
+      "messages": [
+        {
+          "id": "m-69589f66fb37",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这个文件框改成红色",
+          "at": "2026-12-12T05:56:37.546Z"
+        },
+        {
+          "id": "m-b3e8a7c8c1d5",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "再加个边框",
+          "at": "2026-12-12T05:56:37.547Z",
+          "to": [
+            "Agent"
+          ]
+        },
+        {
+          "id": "m-85163e8d414f",
+          "author": {
+            "kind": "agent",
+            "name": "Agent"
+          },
+          "text": "改好了，颜色和边框都加上了",
+          "at": "2026-12-12T05:56:37.550Z"
+        }
+      ],
+      "agent": {
+        "status": "replied"
+      },
+      "resolvedBy": {
+        "kind": "agent",
+        "name": "Agent"
+      }
+    },
+    {
+      "id": "t-2d9e7061519c",
+      "anchor": "",
+      "label": "Whole board",
+      "location": {},
+      "status": "open",
+      "messages": [
+        {
+          "id": "m-2b1cab3122b0",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "整块白板的布局再松一点",
+          "at": "2026-12-12T05:57:37.551Z"
+        },
+        {
+          "id": "m-e425dd1d7f84",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "另外加个图例",
+          "at": "2026-12-12T05:57:37.552Z"
+        }
+      ],
+      "agent": {
+        "status": "delivered"
+      }
+    },
+    {
+      "id": "t-0b96b14f5fb7",
+      "anchor": "#wb-board-moved",
+      "label": "Board position",
+      "location": {
+        "x": 520,
+        "y": 640
+      },
+      "status": "open",
+      "messages": [
+        {
+          "id": "m-9891353aae17",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这里空着，放一段说明文字",
+          "at": "2026-12-12T05:57:37.552Z",
+          "reactions": [
+            {
+              "emoji": "👍",
+              "authors": [
+                {
+                  "kind": "person",
+                  "name": "我"
+                }
+              ]
+            }
+          ],
+          "editedAt": "2026-12-12T05:57:37.552Z"
+        }
+      ]
+    },
+    {
+      "id": "t-b14d598e9a89",
+      "anchor": "",
+      "label": "Whole board",
+      "location": {},
+      "status": "resolved",
+      "messages": [
+        {
+          "id": "m-a730f5623d5c",
+          "author": {
+            "kind": "person",
+            "name": "我"
+          },
+          "text": "这条人自己处理掉了",
+          "at": "2026-12-12T05:57:37.553Z"
+        }
+      ],
+      "resolvedBy": {
+        "kind": "person",
+        "name": "我"
+      }
+    }
+  ]
+}

@@ -1,12 +1,16 @@
 // 版本（plugin/lib/history.mjs、缓冲层的版本号和恢复、agent 工具 versions / version / compare / restore、视图用的 history 路由）。
 import assert from 'node:assert/strict';
-import fsp, { appendFile, chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import fsp, { appendFile, chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { elementForAgent } from '../plugin/lib/board-elements.mjs';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { elementForAgent } from '../plugin/lib/formats/board-elements.mjs';
 import { createBuffer } from '../plugin/lib/buffer.mjs';
 import { createComments } from '../plugin/lib/comments.mjs';
+import { boardFormat } from '../plugin/lib/formats/board.mjs';
 import { CHECKPOINT_EVERY, groupVersions } from '../plugin/lib/history.mjs';
 import { filesHandler } from '../plugin/lib/service.mjs';
 import { sha256 } from '../plugin/lib/files.mjs';
@@ -45,6 +49,7 @@ test('列出合并规则：同一会话、同一身份、相隔不超过 2 分�
   const at = (seconds) => new Date(Date.UTC(2026, 11, 10, 10, 0, seconds)).toISOString();
   const batch = (v, seconds, actor, session, path, extra = {}) => ({ v, at: at(seconds), actor, session, ...extra, entries: [{ path, before: { v: v - 1 }, after: { v } }] });
   const history = {
+    format: boardFormat,
     versions: [
       { v: 1, at: at(0), actor: 'external', session: null, entries: [{ path: 'board/meta', before: null, after: { v: 1 } }, { path: 'elements/a', before: null, after: { v: 1 } }, { path: 'elements/c', before: null, after: { text: '原来的' } }] },
       batch(2, 10, 'person', 's1', 'elements/a'),
@@ -467,4 +472,83 @@ test('追加前读不出 ops.jsonl 的长度（EIO）：这一批以 log_failed 
   assert.equal(await readFile(ops, 'utf8'), before);
   assert.deepEqual((await call('versions', { file: FILE })).versions, versions);
   assert.equal((await board(buffer, id))['elements/e4'].text, '缓冲层', '这一批没生效');
+});
+
+test('崩溃恢复：载入时 meta.json 再读失败一次也不影响，没写回的那一版照样恢复并写进文件（缓冲层用手里的格式读历史，不重读 meta.json）', async (t) => {
+  const env = await setup();
+  const child = fileURLToPath(new URL('./support/crash-after-write.mjs', import.meta.url));
+  await promisify(execFile)(process.execPath, [child, env.state, env.workspace]); // 版本 1 已写回，版本 2 已提交没写回
+  assert.equal((await readFile(env.file, 'utf8')).includes('崩溃前写的'), false, '退出前没写回');
+  // 读到白板文件之后第一次读 meta.json 失败（恢复读历史时就是这一次）。
+  const { open: realOpen, readFile: realReadFile } = fsp;
+  let armed = false;
+  let failed = false;
+  t.mock.method(fsp, 'open', (path, ...rest) => {
+    if (String(path).endsWith(FILE)) armed = true;
+    return realOpen(path, ...rest);
+  });
+  t.mock.method(fsp, 'readFile', (path, ...rest) => {
+    if (armed && !failed && String(path).endsWith('meta.json')) {
+      failed = true;
+      return Promise.reject(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+    }
+    return realReadFile(path, ...rest);
+  });
+  syncBuiltinESMExports();
+  let loaded;
+  try {
+    loaded = await start(t, env);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  const { buffer, id } = loaded;
+  assert.equal((await board(buffer, id))['elements/e3'].text, '崩溃前写的', '内存里是版本 2');
+  await buffer.flush(id);
+  assert.equal((await readFile(env.file, 'utf8')).includes('崩溃前写的'), true, '写进了文件');
+  const snapshot = await buffer.snapshot(id);
+  assert.deepEqual([snapshot.saved, snapshot.problem, snapshot.version], [true, null, 2], '没有多记载入版本，没有问题');
+});
+
+test('不给 file 的 versions：一个文件的 ops.jsonl 读不了就跳过它（记一条警告），别的文件照常列出，结果形状不变', async (t) => {
+  const env = await setup();
+  const { buffer, id, call, workspace, state } = await start(t, env);
+  await copyFile(join(workspace, FILE), join(workspace, 'other.board.json'));
+  const other = (await buffer.open({ session: 's1', path: 'other.board.json' })).id;
+  await buffer.write(id, edit('e3', '好的文件'), { actor: 'person', session: 's1' });
+  await buffer.write(other, edit('e3', '坏的文件'), { actor: 'person', session: 's1' });
+  await buffer.flush(other);
+  const ops = join(state, 'files', other, 'ops.jsonl');
+  await rename(ops, `${ops}.saved`);
+  await mkdir(ops); // 读不了
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { session, files } = await call('versions', {});
+  assert.equal(session, 's1');
+  assert.deepEqual(files.map((one) => one.file), [FILE]);
+  assert.deepEqual(Object.keys(files[0]), ['file', 'current', 'versions']);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0].arguments[0]), new RegExp(other));
+});
+
+test('外部改动已合并但记不进 ops.jsonl：agent 恢复报 log_failed（带 current 重试没有用），记录能写了以后才按新的 current 恢复', async (t) => {
+  const { buffer, id, call, file, state } = await start(t, null, { watchDelayMs: 60_000 });
+  await buffer.write(id, edit('e3', '人改的'), { actor: 'person', session: 's1' });
+  const current = (await buffer.snapshot(id)).version;
+  const ops = join(state, 'files', id, 'ops.jsonl');
+  await rename(ops, `${ops}.saved`);
+  await mkdir(ops); // 追加到目录上会失败
+  await replaceExternally(file, (items) => (items.find((item) => item.id === 'e4').text = '外部改的'));
+  // 合并在恢复里（syncDisk）发生：这时 current 对得上现在的版本号，但还有没记上的外部改动，版本号不会前进。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(call('restore', { file: FILE, version: 1, current }), { code: 'log_failed', effects: 'none' });
+  }
+  assert.equal((await buffer.snapshot(id)).version, current, '版本号没前进');
+  await rm(ops, { recursive: true });
+  await rename(`${ops}.saved`, ops);
+  // 能写了：补记外部改动，版本号前进；旧的 current 照常冲突，交回新的。
+  const stale = await call('restore', { file: FILE, version: 1, current });
+  assert.deepEqual([stale.restored, stale.conflict, stale.current], [false, true, current + 1]);
+  const restored = await call('restore', { file: FILE, version: 1, current: stale.current });
+  assert.equal(restored.restored, true);
+  assert.equal((await buffer.snapshot(id)).problem, null);
 });

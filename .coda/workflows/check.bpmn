@@ -15,7 +15,7 @@
     </scriptTask>
     <sequenceFlow id="to-plugin" sourceRef="unit" targetRef="plugin" />
     <scriptTask id="plugin" name="插件检查" scriptFormat="bash" coda:timeout="5">
-      <script>coda plugin check plugin --module</script>
+      <script>coda plugin check plugin</script>
     </scriptTask>
     <sequenceFlow id="to-rebuild" sourceRef="plugin" targetRef="rebuild" />
     <scriptTask id="rebuild" name="从源码重建，产物与提交一致" scriptFormat="bash" coda:timeout="30">

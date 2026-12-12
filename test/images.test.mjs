@@ -201,7 +201,7 @@ const picture = { type: 'image', x: 0, y: 0, w: 390, h: 728 };
 
 test('带文字和引用的原型 SVG：文本和 Base64 均能写入、读回，画笔和画风保留原图', async (t) => {
   const { call, doc } = await start(t);
-  const svg = prototypeSvg.replace('</svg>', '<!--' + 'a'.repeat(180_000) + '--></svg>');
+  const svg = prototypeSvg.replace('currentColor', '#456').replace('</svg>', '<!--' + 'a'.repeat(180_000) + '--></svg>');
   const base64 = svgUrl(svg);
   const text = 'data:image/svg+xml,' + encodeURIComponent(svg);
   for (const [id, src] of [['base', base64], ['text', text]]) {
@@ -230,6 +230,32 @@ test('纯几何 SVG 仍按画笔着色、按蓝图画风重绘', () => {
   assert.match(draw('plain', 'ink'), /^<svg color="#0B0B0B"/);
   assert.notEqual(draw('plain', 'chalk'), draw('plain', 'ink'));
   assert.match(draw('blueprint', 'ink'), /fill="#1E4E8C"/);
+});
+
+test('带渐变定义的几何 SVG 保留定义和说明，其余几何图形仍按画笔与画风重绘', () => {
+  const src = svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+    <title>渐变</title><desc>色块和线段</desc>
+    <defs><linearGradient id="sky"><stop stop-color="#123"/></linearGradient></defs>
+    <circle cx="10" cy="10" r="5" fill="url(#sky)"/>
+    <rect x="20" y="20" width="60" height="60" fill="#abc"/>
+    <line x1="10" y1="90" x2="90" y2="90" stroke="currentColor"/>
+  </svg>`);
+  const draw = (style, pen) => Buffer.from(drawnImageSrc({ src, style }, pen).split(',')[1], 'base64').toString();
+  const ink = draw('plain', 'ink');
+  assert.match(ink, /<title>渐变<\/title><desc>色块和线段<\/desc>/);
+  assert.match(ink, /<linearGradient id="sky"><stop stop-color="#123"/);
+  assert.match(ink, /<path [^>]*stroke="#abc"/);
+  assert.match(ink, /<path [^>]*fill="currentColor"/);
+  assert.match(draw('plain', 'chalk'), /<svg [^>]*color="#EFEFEF"/);
+  assert.match(draw('draft', 'ink'), /fill="#F5F0E4"/);
+  assert.match(draw('comic', 'ink'), /color="#141414"/);
+  assert.match(draw('blueprint', 'ink'), /fill="#1E4E8C"/);
+});
+
+test('不能重绘的原型 SVG 在深色白板只补 currentColor 的根颜色', () => {
+  const src = svgUrl(prototypeSvg);
+  const chalk = svgUrl(prototypeSvg.replace('<svg ', '<svg color="#EFEFEF" '));
+  for (const style of ['plain', 'draft']) assert.equal(drawnImageSrc({ src, style }, 'chalk'), chalk);
 });
 
 test('超出单元素 JSON 预算的图片写入提示字节上限', async (t) => {

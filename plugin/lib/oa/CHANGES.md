@@ -11,7 +11,7 @@
 ## 2026-12-12：白板原型 SVG
 
 - `whiteboard-core/src/` 删除 `drawn-svg/vetting.ts` 及 `index.ts` 的导出，`check.ts`、`drawn-svg/layers.ts` 去掉手绘白名单检查。
-- `whiteboard-editor/src/export/drawn-svg.ts` 和 `services/drawing-looks.ts` 保留几何图的画笔和画风，带文字、引用等内容的 SVG 交给图片渲染。解码失败或 XML 不是有效 SVG 时显示占位图。
+- `whiteboard-editor/src/export/drawn-svg.ts` 和 `services/drawing-looks.ts` 保留渐变定义、标题和说明，照常重绘其余几何图形。带文字、裁剪等内容的 SVG 跳过重绘，使用 `currentColor` 且根元素未指定 `color` 时补上画笔颜色。解码失败或 XML 不是有效 SVG 时显示占位图。
 - `whiteboard-core/src/schema.ts`、`image-source.ts`、`codec.ts` 将内嵌图片和编辑器同步上限对齐到单元素 JSON 262,144 字节。
 
 ## 2026-12-12：裁剪编辑器

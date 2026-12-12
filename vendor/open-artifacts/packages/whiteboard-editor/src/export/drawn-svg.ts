@@ -1,4 +1,4 @@
-// 已修改（Coda Artifacts）：原型 SVG 原样显示，只有解码或 XML 失败才显示占位图，见 CHANGES.md。
+// 已修改（Coda Artifacts）：保留渐变几何图重绘，原型 SVG 只补画笔颜色，见 CHANGES.md。
 /**
  * Drawings that paint in `currentColor` get the pen's color: dark ink on
  * light boards, light chalk on dark ones. Unless a drawing asks for the
@@ -61,6 +61,8 @@ const SVG_OPEN_TAG_PATTERN = /^<svg(?:\s+[^\s"'<>/=]+\s*=\s*(?:"[^"<]*"|'[^'<]*'
 
 /** Elements the restyling may change. */
 const RESTYLABLE_TAGS: ReadonlySet<string> = new Set(['g', 'line', 'path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline']);
+/** Drawings with these elements keep their original layout and paint. */
+const SKIP_RESTYLE = /^(?:text|tspan|textPath|use|symbol|clipPath|mask|filter|image|foreignObject|style|script|set|animate.*|discard)$/;
 
 /** Paint attributes the restyling understands. */
 const PAINT_ATTRIBUTES = [
@@ -184,8 +186,7 @@ interface RestylableDrawing {
 }
 
 /**
- * Parses a drawing for restyling: empty text, titles and
- * descriptions dropped, simple `style` attributes inlined and paint
+ * Parses a drawing for restyling: simple `style` attributes inlined and paint
  * colors written as hex. `undefined` when the drawing is too big, animated
  * or already layered by the board.
  */
@@ -193,13 +194,8 @@ export function parseRestylableDrawnSvg(svg: string): RestylableDrawing | undefi
   if (svg.length > MAX_SVG_SOURCE_CHARS || svg.split('xmlns:').length > 3) return undefined;
   const root = parseSvgTree(svg);
   if (typeof root === 'string') return undefined;
-  for (const node of root.descendants()) {
-    const empty = node.namespaceURI === SVG_NAMESPACE && node.childElementCount === 0;
-    if (empty && node.localName === 'text' && /^[ \t\r\n]*$/.test(node.textContent) && node.attributes.every((attribute) => RESTYLABLE_ATTRIBUTES.has(attribute.name))) node.remove();
-    else if (empty && /^(?:title|desc|metadata)$/.test(node.localName)) node.remove();
-  }
   const nodes = root.descendants();
-  if (nodes.length > MAX_RESTYLABLE_ELEMENTS || nodes.some((node) => node.namespaceURI !== SVG_NAMESPACE || !RESTYLABLE_TAGS.has(node.localName))) return undefined;
+  if (nodes.length > MAX_RESTYLABLE_ELEMENTS || nodes.some((node) => node.namespaceURI !== SVG_NAMESPACE || SKIP_RESTYLE.test(node.localName))) return undefined;
   const all = [root, ...nodes];
   const cuts = drawingCutParts(root);
   const hasReferences = all.some((node) => node.attributes.some((attribute) => /href$/i.test(attribute.name) || /url\(|\\/i.test(attribute.value)));
@@ -223,7 +219,7 @@ export function parseRestylableDrawnSvg(svg: string): RestylableDrawing | undefi
   const shut = new Set(
     all.filter(
       (node) =>
-        (node !== root && node.localName !== 'g' && node.childElementCount > 0) ||
+        (node !== root && (!RESTYLABLE_TAGS.has(node.localName) || (node.localName !== 'g' && node.childElementCount > 0))) ||
         node.attributes.some((attribute) => isUnsafe(attribute, node)),
     ),
   );
@@ -239,7 +235,7 @@ function penColor(pen: DrawnPen): string {
 /**
  * A drawing with the pen applied. Drawings that do not paint in
  * `currentColor`, or pick their own `color`, stay as they are; drawings the
- * restyling cannot read keep their original appearance.
+ * restyling cannot read just get the pen color.
  */
 export function applyPenToDrawnSvg(svg: string, pen: DrawnPen): string {
   const openTag = /currentcolor/i.test(svg) ? SVG_OPEN_TAG_PATTERN.exec(svg)?.[0] : undefined;
@@ -248,7 +244,7 @@ export function applyPenToDrawnSvg(svg: string, pen: DrawnPen): string {
   const fallback = `<svg color="${color}"${svg.slice(4)}`;
   try {
     const drawing = parseRestylableDrawnSvg(svg);
-    if (drawing === undefined) return svg;
+    if (drawing === undefined) return fallback;
     const { root, shut } = drawing;
     root.setAttribute('color', color);
     const restyled = root.getAttribute('data-look') !== 'clean' && [hatchSvgFills(root, shut), brushSvgStrokes(root, shut)].includes(true) ? serializeXml(root) : fallback;

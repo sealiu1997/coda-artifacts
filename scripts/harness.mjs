@@ -684,13 +684,18 @@ async function editorChecks(h) {
     await h.mouseClick(at);
     await h.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'right', buttons: 2, clickCount: 1 }, h.viewInput());
     await h.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'right', buttons: 0, clickCount: 1 }, h.viewInput());
-    // 菜单刚弹出的一小段时间里它会忽略点击（--ios 在 Chrome 159 下常点早了，菜单一直开着，复制走桥就超时）：先等 0.7 秒再点；点完菜单项还在就再点，最多 3 次。
-    const menuItemShown = () => h.evaluate(h.view(), `${h.DEEP}('[role^="menuitem"]').some((node) => ${label instanceof RegExp ? `new RegExp(${JSON.stringify(label.source)}).test(node.textContent.trim())` : `node.textContent.includes(${JSON.stringify(label)})`})`);
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      await sleep(attempt === 1 ? 700 : 0);
+    if (IOS) {
+      // 只在 iPhone 跑法这样做：Chrome 159 下的 --ios，菜单刚弹出的一小段时间里会忽略点击（点早了，菜单一直开着，复制走桥就超时）。
+      // 所以先等 0.7 秒再点；点完菜单项还在就再点，最多 3 次。其他跑法没复现过，照原样点一次。
+      const menuItemShown = () => h.evaluate(h.view(), `${h.DEEP}('[role^="menuitem"]').some((node) => ${label instanceof RegExp ? `new RegExp(${JSON.stringify(label.source)}).test(node.textContent.trim())` : `node.textContent.includes(${JSON.stringify(label)})`})`);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await sleep(attempt === 1 ? 700 : 0);
+        await clickDeep(h, '[role^="menuitem"]', label);
+        const closed = await h.until('点完菜单项，菜单项消失', async () => !(await menuItemShown()), 1500).then(() => true, () => false);
+        if (closed) break;
+      }
+    } else {
       await clickDeep(h, '[role^="menuitem"]', label);
-      const closed = await h.until('点完菜单项，菜单项消失', async () => !(await menuItemShown()), 1500).then(() => true, () => false);
-      if (closed) break;
     }
     // 点了菜单项，菜单项马上就没了，弹出层却还在收起、焦点也还在它上面：这时的按键落在菜单里，白板不接（OA 的键盘处理不管菜单里的按键）。
     // 所以等焦点离开菜单，后面的按键才落到白板上。

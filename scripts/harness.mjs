@@ -538,6 +538,8 @@ async function openHistoryPanel(h) {
   if (await h.deepHas('.wb-history-panel')) return;
   await h.key('Escape', 'Escape', 27);
   await h.mouseClick(await h.center('button[aria-label^="Zoom "]'));
+  // Chrome 159 的 iPhone 跑法会忽略菜单刚弹出时的点击，和下面的右键菜单一样。
+  if (IOS) await sleep(700);
   const items = `${h.DEEP}('[role^="menuitem"]').map((node) => node.textContent.trim() + ':' + (node.getAttribute('aria-checked') ?? '-')).join(' | ')`;
   const before = await h.evaluate(h.view(), items);
   await clickDeep(h, '[role^="menuitem"]', 'Version history');
